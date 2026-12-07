@@ -1,0 +1,390 @@
+package logins
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+	"testing"
+	"time"
+)
+
+// memBackend is an in-memory Backend with KVv2's check-and-set semantics.
+type memBackend struct {
+	mu       sync.Mutex
+	data     map[string]map[string]any
+	version  map[string]int
+	meta     map[string]map[string]string
+	metaErr  map[string]error // per-name Meta failure
+	setErr   error            // SetMeta failure
+	metaGets int
+	onRead   func(name string) // runs inside Read, after the copy is taken
+}
+
+func newMem() *memBackend {
+	return &memBackend{
+		data:    map[string]map[string]any{},
+		version: map[string]int{},
+		meta:    map[string]map[string]string{},
+		metaErr: map[string]error{},
+	}
+}
+
+func (m *memBackend) put(name, site, user, pass string) {
+	m.data[name] = map[string]any{FieldUsername: user, FieldPassword: pass}
+	m.version[name]++
+	if site != "" {
+		m.meta[name] = map[string]string{MetaURL: site}
+	}
+}
+
+func (m *memBackend) List(context.Context) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var names []string
+	for n := range m.data {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func (m *memBackend) Read(_ context.Context, name string) (map[string]any, int, bool, error) {
+	m.mu.Lock()
+	d, ok := m.data[name]
+	v := m.version[name]
+	cp := map[string]any{}
+	for k, val := range d {
+		cp[k] = val
+	}
+	hook := m.onRead
+	m.mu.Unlock()
+	if hook != nil {
+		hook(name)
+	}
+	return cp, v, ok, nil
+}
+
+func (m *memBackend) WriteCAS(_ context.Context, name string, data map[string]any, cas int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.version[name] != cas {
+		return fmt.Errorf("%w: at %d, wanted %d", ErrConflict, m.version[name], cas)
+	}
+	m.data[name] = data
+	m.version[name]++
+	return nil
+}
+
+func (m *memBackend) Meta(_ context.Context, name string) (map[string]string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.metaGets++
+	if err := m.metaErr[name]; err != nil {
+		return nil, false, err
+	}
+	if _, ok := m.data[name]; !ok {
+		return nil, false, nil
+	}
+	return m.meta[name], true, nil
+}
+
+func (m *memBackend) SetMeta(_ context.Context, name string, meta map[string]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.setErr != nil {
+		return m.setErr
+	}
+	if m.meta[name] == nil {
+		m.meta[name] = map[string]string{}
+	}
+	for k, v := range meta {
+		m.meta[name][k] = v
+	}
+	return nil
+}
+
+var ctx = context.Background()
+
+func TestNormalizeOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://example.com":                  "https://example.com",
+		"https://Example.COM/login?next=/#top": "https://example.com",
+		"https://example.com:443/":             "https://example.com",
+		"https://example.com:8443":             "https://example.com:8443",
+		"http://localhost:3000/x":              "http://localhost:3000",
+		"http://example.com:80":                "http://example.com",
+		"https://[::1]:8443/":                  "https://[::1]:8443",
+	} {
+		got, err := NormalizeOrigin(in)
+		if err != nil || got != want {
+			t.Errorf("NormalizeOrigin(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "example.com", "file:///etc/passwd", "chrome://settings", "about:blank",
+		"chrome-extension://abc/popup.html", "javascript:alert(1)", "https://", "https://user:pw@example.com"} {
+		if got, err := NormalizeOrigin(in); !errors.Is(err, ErrInvalid) {
+			t.Errorf("NormalizeOrigin(%q) = %q, %v; want ErrInvalid", in, got, err)
+		}
+	}
+}
+
+func TestSiteName(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://example.com":      "example.com",
+		"https://example.com:8443": "example.com-8443",
+		"https://[::1]:8443":       "1-8443",
+		"http://localhost:3000":    "localhost-3000",
+		"https://bücher.example":   "b-cher.example",
+	} {
+		if got := SiteName(in); got != want {
+			t.Errorf("SiteName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Matching is on the whole origin: a subdomain, another scheme and another
+// port are all different sites.
+func TestMatchIsExactOrigin(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	m.put("example.com-2", "https://example.com", "bob", "pw2")
+	m.put("accounts", "https://accounts.example.com", "alice", "pw3")
+	m.put("plain", "http://example.com", "alice", "pw4")
+	m.put("port", "https://example.com:8443", "alice", "pw5")
+	m.put("handwritten", "https://Other.example/", "carol", "pw6")
+	m.put("no-site", "", "dave", "pw7")
+	s := New(m)
+
+	got, err := s.Match(ctx, "https://example.com/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Login{{"example.com", "alice"}, {"example.com-2", "bob"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("Match = %v, want %v", got, want)
+	}
+	if got, _ := s.Match(ctx, "https://other.example"); len(got) != 1 || got[0].Name != "handwritten" {
+		t.Errorf("a hand-written origin was not normalised on the way in: %v", got)
+	}
+	if got, _ := s.Match(ctx, "https://nothing.example"); got == nil || len(got) != 0 {
+		t.Errorf("no match must be an empty list, got %#v", got)
+	}
+}
+
+// One login whose metadata cannot be read must not hide the others.
+func TestMatchSkipsUnreadableMetadata(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	m.put("example.com-2", "https://example.com", "bob", "pw2")
+	m.metaErr["example.com-2"] = errors.New("permission denied")
+	got, err := New(m).Match(ctx, "https://example.com")
+	if err != nil || len(got) != 1 || got[0].Username != "alice" {
+		t.Errorf("Match = %v, %v; want alice alone", got, err)
+	}
+}
+
+func TestIndexIsCachedThenExpires(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	s := New(m)
+	now := time.Unix(1000, 0)
+	s.now = func() time.Time { return now }
+
+	s.Match(ctx, "https://example.com")
+	s.Match(ctx, "https://example.com")
+	if m.metaGets != 1 {
+		t.Errorf("metadata read %d times within the TTL, want 1", m.metaGets)
+	}
+	now = now.Add(indexTTL + time.Second)
+	s.Match(ctx, "https://example.com")
+	if m.metaGets != 2 {
+		t.Errorf("metadata read %d times after the TTL, want 2", m.metaGets)
+	}
+}
+
+func TestFill(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	m.put("no-site", "", "dave", "pw7")
+	m.data["no-password"] = map[string]any{FieldUsername: "erin"}
+	m.version["no-password"] = 1
+	m.meta["no-password"] = map[string]string{MetaURL: "https://example.com"}
+	s := New(m)
+
+	u, p, err := s.Fill(ctx, "example.com", "https://example.com/login")
+	if err != nil || u != "alice" || p != "pw1" {
+		t.Errorf("Fill = %q, %q, %v", u, p, err)
+	}
+
+	for _, tc := range []struct {
+		name, origin string
+		want         error
+	}{
+		{"example.com", "https://evil.example", ErrOriginMismatch},
+		{"example.com", "http://example.com", ErrOriginMismatch},
+		{"example.com", "https://example.com:8443", ErrOriginMismatch},
+		{"no-site", "https://example.com", ErrOriginMismatch},
+		{"missing", "https://example.com", ErrNotFound},
+		{"no-password", "https://example.com", ErrNotFound},
+		{"../gh", "https://example.com", ErrInvalid},
+		{"a/b", "https://example.com", ErrInvalid},
+		{"", "https://example.com", ErrInvalid},
+		{"example.com", "file:///x", ErrInvalid},
+	} {
+		u, p, err := s.Fill(ctx, tc.name, tc.origin)
+		if !errors.Is(err, tc.want) || u != "" || p != "" {
+			t.Errorf("Fill(%q, %q) = %q, %q, %v; want %v and no credentials", tc.name, tc.origin, u, p, err, tc.want)
+		}
+	}
+}
+
+// The site check reads the backend, not the index: a login re-pointed at
+// another site must stop being fillable for the old one at once.
+func TestFillDoesNotTrustTheIndex(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	s := New(m)
+	s.Match(ctx, "https://example.com") // warm the index
+	m.meta["example.com"][MetaURL] = "https://moved.example"
+	if _, _, err := s.Fill(ctx, "example.com", "https://example.com"); !errors.Is(err, ErrOriginMismatch) {
+		t.Errorf("Fill = %v, want ErrOriginMismatch", err)
+	}
+}
+
+func TestSaveCreatesThenUpdates(t *testing.T) {
+	m := newMem()
+	s := New(m)
+
+	name, err := s.Save(ctx, SaveRequest{Origin: "https://example.com/signup", Username: "alice", Password: "pw1"})
+	if err != nil || name != "example.com" {
+		t.Fatalf("Save = %q, %v", name, err)
+	}
+	if got := m.meta[name][MetaURL]; got != "https://example.com" {
+		t.Errorf("site recorded as %q", got)
+	}
+
+	// Same username again is the same login, changed.
+	name, err = s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw2"})
+	if err != nil || name != "example.com" || m.data[name][FieldPassword] != "pw2" || m.version[name] != 2 {
+		t.Errorf("update: %q, %v, %v, v%d", name, err, m.data[name], m.version[name])
+	}
+
+	// A second account on the site gets its own secret; the first is intact.
+	name, err = s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "bob", Password: "pw3"})
+	if err != nil || name != "example.com-2" {
+		t.Errorf("second account: %q, %v", name, err)
+	}
+	if m.data["example.com"][FieldUsername] != "alice" || m.data["example.com"][FieldPassword] != "pw2" {
+		t.Errorf("first account disturbed: %v", m.data["example.com"])
+	}
+	got, _ := s.Match(ctx, "https://example.com")
+	if len(got) != 2 {
+		t.Errorf("a save must be visible to the next listing: %v", got)
+	}
+}
+
+// A name already taken by something that is not this site's login is stepped
+// over, never overwritten.
+func TestSaveNeverOverwritesAnOccupiedName(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "", "by-hand", "keep-me") // no site recorded
+	name, err := New(m).Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw1"})
+	if err != nil || name != "example.com-2" {
+		t.Fatalf("Save = %q, %v", name, err)
+	}
+	if m.data["example.com"][FieldPassword] != "keep-me" {
+		t.Errorf("occupied name overwritten: %v", m.data["example.com"])
+	}
+}
+
+func TestSaveByNamePreservesOtherFieldsAndChecksSite(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	m.data["example.com"]["notes"] = "recovery codes in the safe"
+	s := New(m)
+
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://evil.example", Username: "x", Password: "y", Name: "example.com"}); !errors.Is(err, ErrOriginMismatch) {
+		t.Errorf("cross-site save = %v, want ErrOriginMismatch", err)
+	}
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "x", Password: "y", Name: "missing"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("save to a missing name = %v, want ErrNotFound", err)
+	}
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice2", Password: "pw9", Name: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	d := m.data["example.com"]
+	if d[FieldUsername] != "alice2" || d[FieldPassword] != "pw9" || d["notes"] != "recovery codes in the safe" {
+		t.Errorf("after update: %v", d)
+	}
+}
+
+// A writer landing between the read and the write must win; the save reports
+// a conflict instead of replacing what it never saw.
+func TestSaveReportsALostRace(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	s := New(m)
+	var once sync.Once
+	m.onRead = func(name string) {
+		once.Do(func() {
+			m.mu.Lock()
+			m.data[name] = map[string]any{FieldUsername: "alice", FieldPassword: "theirs"}
+			m.version[name]++
+			m.mu.Unlock()
+		})
+	}
+	_, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "mine", Name: "example.com"})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("Save = %v, want ErrConflict", err)
+	}
+	if m.data["example.com"][FieldPassword] != "theirs" {
+		t.Errorf("the other writer's change was overwritten: %v", m.data["example.com"])
+	}
+}
+
+func TestSaveRefusesBadInput(t *testing.T) {
+	s := New(newMem())
+	for _, req := range []SaveRequest{
+		{Origin: "https://example.com", Username: "", Password: "pw"},
+		{Origin: "https://example.com", Username: "alice", Password: ""},
+		{Origin: "https://example.com", Username: "a\nb", Password: "pw"},
+		{Origin: "https://example.com", Username: "alice", Password: "p\x00w"},
+		{Origin: "https://example.com", Username: "alice", Password: string(make([]byte, maxCredential+1))},
+		{Origin: "about:blank", Username: "alice", Password: "pw"},
+		{Origin: "https://example.com", Username: "alice", Password: "pw", Name: "a/b"},
+	} {
+		if name, err := s.Save(ctx, req); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Save(%+v) = %q, %v; want ErrInvalid", SaveRequest{Origin: req.Origin, Name: req.Name}, name, err)
+		}
+	}
+}
+
+func TestSaveSiteFullAndMetadataFailure(t *testing.T) {
+	m := newMem()
+	for i := 1; i <= maxSiteLogins; i++ {
+		n := "example.com"
+		if i > 1 {
+			n = fmt.Sprintf("example.com-%d", i)
+		}
+		m.put(n, "https://example.com", fmt.Sprintf("user%d", i), "pw")
+	}
+	if _, err := New(m).Save(ctx, SaveRequest{Origin: "https://example.com", Username: "one-more", Password: "pw"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("tenth login = %v, want ErrInvalid", err)
+	}
+
+	m = newMem()
+	m.setErr = errors.New("permission denied")
+	s := New(m)
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw"}); err == nil {
+		t.Fatal("a save whose site could not be recorded must not report success")
+	}
+	// The orphan is inert: never offered, never filled.
+	if got, _ := s.Match(ctx, "https://example.com"); len(got) != 0 {
+		t.Errorf("orphan offered: %v", got)
+	}
+	if _, _, err := s.Fill(ctx, "example.com", "https://example.com"); !errors.Is(err, ErrOriginMismatch) {
+		t.Errorf("orphan fill = %v, want ErrOriginMismatch", err)
+	}
+}

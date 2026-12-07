@@ -77,6 +77,7 @@ nav:
   - Docker Volumes: guide/docker-volumes.md
   - SSH Agent: guide/ssh-agent.md
   - Managed SSH Forwards: guide/ssh-forwards.md
+  - Browser Extension: guide/browser-extension.md
   - Web UI: web-ui.md
   - Admin Guide:
       - Deployment: admin/deployment.md

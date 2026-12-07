@@ -64,18 +64,27 @@ async function fill(tabId, name) {
   }
 }
 
+// read reports what is typed into the page's form, and which site it was
+// typed into. The popup hands that origin back with the save.
 async function read(tabId) {
+  const site = await siteOf(tabId);
+  const empty = { username: '', password: '', origin: site?.origin ?? '' };
+  if (!site) return { kind: 'unsupported', ...empty };
   try {
-    return { kind: 'ok', ...((await inject(tabId, readLogin, [])) ?? { username: '', password: '' }) };
+    return { kind: 'ok', ...empty, ...((await inject(tabId, readLogin, [])) ?? {}) };
   } catch {
-    return { kind: 'no-access', username: '', password: '' };
+    return { kind: 'no-access', ...empty };
   }
 }
 
-async function save(tabId, { username, password, name }) {
+async function save(tabId, { username, password, name, origin }) {
   const base = await loadBase(storage);
   const site = await siteOf(tabId);
   if (!site) return { kind: 'unsupported' };
+  // The save form was opened on one site. If the tab has since gone
+  // somewhere else, what was typed belongs to the first site, and saving it
+  // under the second would offer it there for filling later.
+  if (origin !== site.origin) return { kind: 'moved' };
   const body = { origin: site.origin, username, password };
   if (name) body.name = name;
   const got = await call(base, 'logins/save', body);

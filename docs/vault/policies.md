@@ -74,19 +74,6 @@ Apply the policy:
 vault policy write dotvault-user dotvault-user.hcl
 ```
 
-### Website logins (browser extension)
-
-The [browser extension](../guide/browser-extension.md) keeps the site a login belongs to in the secret's KVv2 custom metadata. Reading and writing metadata is a different Vault path from reading and writing the secret, so when the `browser` section is enabled the policy needs one more stanza:
-
-```hcl
-# Find the logins for a site, and record the site when one is saved
-path "kv/metadata/users/{{identity.entity.aliases.<MOUNT_ACCESSOR>.name}}/logins/*" {
-  capabilities = ["create", "read", "update", "patch", "list"]
-}
-```
-
-Replace `logins` if you set `browser.path`. Without `read` here the extension lists no logins, and the daemon logs one warning that names the cause. Without `create`, `update` and `patch` a new login is stored but its site is not, so the extension reports an error and the login is never offered.
-
 Then attach it to the auth method role:
 
 ```sh
@@ -99,6 +86,19 @@ vault write auth/oidc/role/default \
 vault write auth/ldap/groups/developers \
     policies="dotvault-user"
 ```
+
+### Website logins (browser extension)
+
+The [browser extension](../guide/browser-extension.md) keeps the site a login belongs to in the secret's KVv2 custom metadata. Reading and writing metadata is a different Vault path from reading and writing the secret, so when the `browser` section is enabled the policy needs one more stanza:
+
+```hcl
+# Find the logins for a site, and record the site when one is saved
+path "kv/metadata/users/{{identity.entity.aliases.<MOUNT_ACCESSOR>.name}}/logins/*" {
+  capabilities = ["read", "list", "patch"]
+}
+```
+
+Replace `logins` if you set `browser.path`. Without `read` here the extension lists no logins, and the daemon logs one warning that names the cause. Without `patch` a new login is stored but its site is not, so the extension reports an error and the login is never offered.
 
 ## Seeding secrets
 

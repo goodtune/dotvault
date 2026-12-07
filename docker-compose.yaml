@@ -125,11 +125,11 @@ services:
           capabilities = ["create", "read", "update", "delete", "list", "subscribe"]
           subscribe_event_types = ["*"]
         }
-        # create/update/patch are for the browser extension's logins: the
-        # site a login belongs to is custom_metadata on the secret, written
-        # when the login is saved. read/list/delete predate it.
+        # patch is for the browser extension's logins: the site a login
+        # belongs to is custom_metadata on the secret, merged in when the
+        # login is saved. read/list/delete predate it.
         path "kv/metadata/users/*" {
-          capabilities = ["create", "read", "update", "patch", "list", "delete"]
+          capabilities = ["read", "list", "delete", "patch"]
         }
         # Read-only access to per-user app secrets so the "copy" enrolment
         # engine can mirror them into the user's enrolment path.

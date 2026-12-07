@@ -3,10 +3,19 @@
 // only how it went.
 
 const $ = (id) => document.getElementById(id);
-const ask = (msg) => chrome.runtime.sendMessage(msg);
+// ask never rejects and never resolves to nothing: a worker that could not
+// answer is reported like any other failure, not left as a blank popup.
+const ask = async (msg) => {
+  try {
+    return (await chrome.runtime.sendMessage(msg)) ?? { kind: 'error' };
+  } catch {
+    return { kind: 'error' };
+  }
+};
 
 let tabId = null;
 let base = '';
+let saveOrigin = ''; // the site the save form was opened on
 
 // What to say for each situation the worker can report. `detail` is the next
 // step for the person looking at it, which for most of these is a daemon
@@ -22,7 +31,7 @@ const SITUATIONS = {
   }),
   'not-admitted': () => ({
     message: 'dotvault has not admitted this extension.',
-    detail: `Add chrome-extension://${chrome.runtime.id} to browser.extension_origins, then restart the daemon.`,
+    detail: `Add ${new URL(chrome.runtime.getURL('')).origin} to browser.extension_origins, then restart the daemon.`,
   }),
   'signed-out': () => ({
     message: 'dotvault is not signed in.',
@@ -46,6 +55,7 @@ const RESULTS = {
   'wrong-site': 'The page changed before the login could be filled. Nothing was typed.',
   'no-access': 'This page can’t be filled by extensions.',
   'not-found': 'That login no longer exists.',
+  moved: 'The page changed while this was open. Nothing was saved; open this again on the right page.',
   conflict: 'That login was changed somewhere else. Open this again and retry.',
   'signed-out': 'dotvault is no longer signed in.',
   unreachable: 'dotvault stopped answering.',
@@ -100,7 +110,7 @@ function renderLogins(st) {
 
 async function refresh() {
   const st = await ask({ type: 'state', tabId });
-  base = st.base;
+  base = st.base ?? base;
   $('site').textContent = st.site ? st.site.host : '';
   if (st.kind === 'ok') {
     renderLogins(st);
@@ -126,6 +136,7 @@ async function fill(name) {
 
 async function openSave() {
   const got = await ask({ type: 'read', tabId });
+  saveOrigin = got.origin ?? '';
   $('save-username').value = got.username ?? '';
   $('save-password').value = got.password ?? '';
   show($('save-form'));
@@ -141,6 +152,7 @@ async function submitSave(ev) {
     tabId,
     username: $('save-username').value,
     password: $('save-password').value,
+    origin: saveOrigin,
   });
   if (res.kind !== 'ok') {
     say(res.kind === 'invalid' && res.message ? res.message : RESULTS[res.kind] ?? 'The login could not be saved.', true);

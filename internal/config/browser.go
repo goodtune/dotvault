@@ -121,15 +121,5 @@ func (c *Config) validateBrowser() error {
 	if len(c.Browser.ExtensionOrigins) == 0 {
 		return fmt.Errorf("browser.enabled requires at least one browser.extension_origins entry: with none, no extension could be admitted")
 	}
-	// The logins folder must not be somewhere dotvault writes for itself: a
-	// saved login would land beside, or on top of, an enrolment credential
-	// that the next refresh overwrites.
-	folder := c.BrowserPath()
-	for key := range c.Enrolments {
-		group, _, grouped := strings.Cut(key, "/")
-		if key == folder || (grouped && group == folder) {
-			return fmt.Errorf("browser.path %q is used by enrolment %q; choose a folder no enrolment writes to", folder, key)
-		}
-	}
 	return nil
 }

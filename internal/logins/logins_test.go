@@ -388,3 +388,135 @@ func TestSaveSiteFullAndMetadataFailure(t *testing.T) {
 		t.Errorf("orphan fill = %v, want ErrOriginMismatch", err)
 	}
 }
+
+// A name an enrolment writes is not a login, whatever is stored at it.
+func TestReservedNamesAreNeverLogins(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "engine", "engine-secret")
+	s := New(m, WithReserved(func(name string) bool { return name == "example.com" }))
+
+	if got, _ := s.Match(ctx, "https://example.com"); len(got) != 0 {
+		t.Errorf("reserved name offered: %v", got)
+	}
+	if _, _, err := s.Fill(ctx, "example.com", "https://example.com"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("reserved fill = %v, want ErrNotFound", err)
+	}
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "x", Password: "y", Name: "example.com"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("reserved named save = %v, want ErrNotFound", err)
+	}
+	name, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw"})
+	if err != nil || name != "example.com-2" {
+		t.Errorf("create beside a reserved name = %q, %v; want example.com-2", name, err)
+	}
+	if m.data["example.com"][FieldPassword] != "engine-secret" {
+		t.Error("the reserved secret was written")
+	}
+}
+
+// A listing that started before a save must not be kept afterwards: it does
+// not contain the new login, and caching it would hide that login for a TTL.
+func TestIndexBuiltAcrossASaveIsNotKept(t *testing.T) {
+	m := newMem()
+	m.put("other", "https://other.example", "o", "pw")
+	s := New(m)
+
+	// Simulate the interleaving: a build has read its generation, then a
+	// save lands and forgets, then the build installs.
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw"}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	stale := s.gen != gen
+	s.mu.Unlock()
+	if !stale {
+		t.Fatal("a save did not invalidate builds in flight")
+	}
+	if got, _ := s.Match(ctx, "https://example.com"); len(got) != 1 {
+		t.Errorf("the saved login is not offered: %v", got)
+	}
+}
+
+// Update-versus-create is decided on a fresh listing: a login that appeared
+// since the index was built (saved on another machine) is updated, not
+// duplicated.
+func TestUnnamedSaveDoesNotTrustAStaleIndex(t *testing.T) {
+	m := newMem()
+	s := New(m)
+	s.Match(ctx, "https://example.com") // index built while the site has no logins
+	m.put("example.com", "https://example.com", "alice", "old")
+
+	name, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "new"})
+	if err != nil || name != "example.com" {
+		t.Fatalf("Save = %q, %v; want an update of example.com", name, err)
+	}
+	if _, dup := m.data["example.com-2"]; dup || m.data["example.com"][FieldPassword] != "new" {
+		t.Errorf("duplicated instead of updated: %v", m.data)
+	}
+}
+
+func TestControlCharactersAreNotLoginNames(t *testing.T) {
+	s := New(newMem())
+	for _, name := range []string{"a\tb", "a\x1bb", "a\x7f"} {
+		if _, _, err := s.Fill(ctx, name, "https://example.com"); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Fill(%q) = %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// A token that can write data but not metadata fails every save the same
+// way. Retrying must not write the password again under a new name each
+// time; and once the policy is fixed, the retry completes the first one.
+func TestRepeatedSaveWithFailingMetadataDoesNotMultiply(t *testing.T) {
+	m := newMem()
+	m.setErr = errors.New("permission denied")
+	s := New(m)
+	req := SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw1"}
+	for i := 0; i < 4; i++ {
+		if _, err := s.Save(ctx, req); err == nil {
+			t.Fatal("a save whose site could not be recorded reported success")
+		}
+	}
+	if len(m.data) != 1 {
+		t.Fatalf("%d secrets written by 4 failed saves, want 1: %v", len(m.data), m.data)
+	}
+
+	m.setErr = nil
+	req.Password = "pw2"
+	name, err := s.Save(ctx, req)
+	if err != nil || name != "example.com" || len(m.data) != 1 {
+		t.Fatalf("Save after the fix = %q, %v, %d secrets", name, err, len(m.data))
+	}
+	if m.data["example.com"][FieldPassword] != "pw2" || m.meta["example.com"][MetaURL] != "https://example.com" {
+		t.Errorf("orphan not completed: %v %v", m.data["example.com"], m.meta["example.com"])
+	}
+}
+
+// A partial index is used once and not kept, so a metadata read that failed
+// in passing does not make an existing login look absent for a whole TTL.
+func TestPartialIndexIsNotCached(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	m.metaErr["example.com"] = errors.New("timeout")
+	s := New(m)
+	if got, _ := s.Match(ctx, "https://example.com"); len(got) != 0 {
+		t.Fatalf("Match with unreadable metadata = %v", got)
+	}
+	delete(m.metaErr, "example.com")
+	if got, _ := s.Match(ctx, "https://example.com"); len(got) != 1 {
+		t.Errorf("the failure was cached: %v", got)
+	}
+}
+
+// KVv2 keeps a soft-deleted secret's metadata; with no data left it is not a
+// login to offer.
+func TestMatchSkipsALoginWithNoData(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	m.data["example.com"] = map[string]any{}
+	if got, _ := New(m).Match(ctx, "https://example.com"); len(got) != 0 {
+		t.Errorf("Match = %v, want nothing", got)
+	}
+}

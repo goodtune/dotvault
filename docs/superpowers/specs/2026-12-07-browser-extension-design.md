@@ -62,7 +62,7 @@ browser:
     - chrome-extension://<id>
 ```
 
-Requires `web.enabled` (validated). `path` is a single segment (`kvpath.CleanEditableRoot`) and must not be an enrolment key's group. It is independent of `web.editable_paths`: the browser surface is admitted by this section alone, and the web UI's editing rule is unchanged.
+Requires `web.enabled` (validated). `path` is a single segment (`kvpath.CleanEditableRoot`). A name in the folder that an enrolment writes is excluded at run time rather than refused at load, because enrolments are dynamic configuration. It is independent of `web.editable_paths`: the browser surface is admitted by this section alone, and the web UI's editing rule is unchanged.
 
 ### Daemon: API
 
@@ -70,18 +70,18 @@ All under `/api/v1/browser/`, registered only when `browser.enabled`, every requ
 
 **Every endpoint is a POST**, including the two that only read. Chrome does not attach `Origin` to a GET an extension sends to a host it holds permission for, so a GET could not be gated on the header at all; a POST always carries it.
 
-- `POST /api/v1/browser/status` — `{authenticated, path}`; lets the extension show "sign in to dotvault" instead of failing.
+- `POST /api/v1/browser/status` — `{authenticated, path, version}`; lets the extension show "sign in to dotvault" instead of failing.
 - `POST /api/v1/browser/logins/match` `{origin}` — `{logins: [{name, username}]}` for that origin. Never a password.
 - `POST /api/v1/browser/logins/fill` `{name, origin}` — `{username, password}`; refused unless the secret's stored origin equals `origin`. Logged (path + host) like a reveal.
 - `POST /api/v1/browser/logins/save` `{origin, username, password, name?}` — create, or update with check-and-set when `name` exists; writes data then `custom_metadata`.
 
 `internal/vault` gains `ReadKVv2CustomMetadata` / `PatchKVv2CustomMetadata`. A new leaf-ish package `internal/logins` owns the index, matching and the save rules, over the same `vaultfs.Store` binding so no request can address another user's subtree.
 
-Policy note for operators: the token needs `read`/`update` on `<kv_mount>/metadata/<user_prefix>…/logins/*` in addition to the data path.
+Policy note for operators: the token needs `read`, `list` and `patch` on `<kv_mount>/metadata/<user_prefix>…/logins/*` in addition to the data path.
 
 ### Extension (`extensions/chrome/`, MV3, no build step)
 
-- `manifest.json`: `host_permissions` for `http://127.0.0.1/*` and `http://localhost/*`; `activeTab`, `scripting`, `storage`. No broad `<all_urls>` content script — the fill script is injected into the active tab on the user's click.
+- `manifest.json`: `host_permissions` for `http://127.0.0.1/*`, `http://localhost/*` and `http://[::1]/*`; `activeTab`, `scripting`, `storage`. No broad `<all_urls>` content script — the fill script is injected into the active tab on the user's click.
 - Service worker: the only part that talks to the daemon.
 - Popup (toolbar button): lists matching logins for the active tab; clicking one fills the page's username/password fields; "Save login" form pre-filled from the page; a clear state for daemon unreachable / not signed in / not enabled.
 - Options page: daemon address (default `http://127.0.0.1:9000`).
@@ -91,7 +91,7 @@ Plain JS, vanilla DOM, shared code written against the `browser`/`chrome` WebExt
 
 ### Testing
 
-Go unit tests for config validation and round-trip, the origin gate (web origin, wrong extension, missing Origin, preflight), matching, fill-origin refusal, CAS on save. Integration test against the compose Vault for the metadata calls. Extension: Playwright with Chromium loading the unpacked extension against a fake daemon, covering list → fill and save.
+Go unit tests for config validation and round-trip, the origin gate (web origin, wrong extension, missing Origin, preflight), matching, fill-origin refusal, check-and-set on save, and the Vault backend over a fake KVv2 HTTP API. The extension's daemon client and its two injected functions have Node tests. As built, there is no automated browser test in the repository: the end-to-end path was checked by hand-driven Playwright against Chromium and a `vault server -dev`, and the toolbar click itself cannot be automated.
 
 ## Calls I made (correct any of these)
 
@@ -103,4 +103,4 @@ Go unit tests for config validation and round-trip, the origin gate (web origin,
 
 ## Left to the builder
 
-Field-detection heuristics in the fill script, the index cache TTL (proposed 30s, invalidated on save and on the existing change notices), popup styling (reuse the web UI's palette).
+Field-detection heuristics in the fill script, the index cache TTL (30s as built, dropped on save; hooking it to the change notices is left for later), popup styling (reuse the web UI's palette).

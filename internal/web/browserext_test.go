@@ -84,7 +84,6 @@ func TestBrowserOriginGate(t *testing.T) {
 		"http://127.0.0.1:9000", // the daemon's own UI origin is not an extension
 		otherExt,
 		admittedExt + "/",
-		strings.ToUpper(admittedExt),
 		admittedExt + ".evil.example",
 		"moz-extension://abcdefghijklmnopabcdefghijklmnop",
 	} {
@@ -145,6 +144,27 @@ func TestBrowserAdmittedOrigin(t *testing.T) {
 	w = browserDo(s, http.MethodPost, "/api/v1/browser/logins/save", admittedExt, `{"origin":"https://example.com","username":"bob","password":"pw"}`)
 	if w.Code != 200 || f.saved.Username != "bob" || f.saved.Password != "pw" || !strings.Contains(w.Body.String(), `"name":"example.com"`) {
 		t.Errorf("save: %d %s %+v", w.Code, w.Body, f.saved)
+	}
+}
+
+// Scheme and host are case-insensitive; a browser that capitalises its
+// extension ID is the same extension.
+func TestBrowserOriginGateIgnoresCase(t *testing.T) {
+	s, _ := browserServer(t)
+	if w := browserDo(s, http.MethodPost, "/api/v1/browser/status", strings.ToUpper(admittedExt), ""); w.Code != http.StatusOK {
+		t.Errorf("upper-cased origin: status %d, want 200", w.Code)
+	}
+}
+
+// A name in the logins folder that an enrolment writes is not a login.
+func TestBrowserLoginReservedFollowsEnrolments(t *testing.T) {
+	s, _ := browserServer(t)
+	if s.loginReserved("prod") {
+		t.Error("reserved with no enrolments configured")
+	}
+	s.enrolments = map[string]config.Enrolment{"logins/prod": {Engine: "ssh"}, "gh": {Engine: "github"}}
+	if !s.loginReserved("prod") || s.loginReserved("gh") || s.loginReserved("other") {
+		t.Error("loginReserved does not follow the configured enrolment keys")
 	}
 }
 

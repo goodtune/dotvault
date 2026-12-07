@@ -65,6 +65,36 @@ test('ignores hidden, disabled and read-only fields', () => {
   assert.equal(fillLogin('https://example.com', 'alice', 'hunter2', page([trap, off, ro])), 'no-form');
   assert.equal(trap.value, '');
   assert.equal(off.value, '');
+  assert.equal(ro.value, '');
+  // A read-only text field beside a real password field is not the username.
+  const pw = input({ type: 'password' });
+  fillLogin('https://example.com', 'alice', 'hunter2', page([ro, pw]));
+  assert.equal(ro.value, '');
+  assert.equal(pw.value, 'hunter2');
+});
+
+test('a password outside any form does not borrow a field from another form', () => {
+  const search = input({ type: 'text', name: 'q' }, { form: {} });
+  const pw = input({ type: 'password' });
+  assert.equal(fillLogin('https://example.com', 'alice', 'hunter2', page([search, pw])), 'filled');
+  assert.equal(search.value, '');
+  assert.equal(pw.value, 'hunter2');
+});
+
+test('a marked username inside the form beats a marked field outside it', () => {
+  const form = {};
+  const newsletter = input({ type: 'email', autocomplete: 'email' }, { form: {} });
+  const user = input({ type: 'text', autocomplete: 'username' }, { form });
+  const pw = input({ type: 'password' }, { form });
+  fillLogin('https://example.com', 'alice', 'hunter2', page([newsletter, user, pw]));
+  assert.equal(newsletter.value, '');
+  assert.equal(user.value, 'alice');
+});
+
+test('nothing to type on a username-first page is not reported as a fill', () => {
+  const user = input({ type: 'email', autocomplete: 'username' });
+  assert.equal(fillLogin('https://example.com', '', 'hunter2', page([user])), 'no-form');
+  assert.equal(user.value, '');
 });
 
 test('a page with no login form is reported, not guessed at', () => {

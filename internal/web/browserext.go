@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/goodtune/dotvault/internal/config"
@@ -24,12 +25,18 @@ import (
 //
 //   - They exist only when browser.enabled, and only on a daemon with the
 //     loopback listener (a browser cannot reach a Unix socket).
-//   - Every request must carry an Origin that is, exactly, one of
+//   - Every request must carry an Origin that is one of
 //     browser.extension_origins. Extension origins use schemes a web page
-//     cannot claim, and the browser — not the caller — writes the header, so
-//     a hostile site cannot produce one. An absent Origin is refused too:
-//     nothing that is not a browser has any business here, and a local
-//     process that wants a secret already has `dotvault kv`.
+//     cannot claim, and in a browser it is the browser — not the page —
+//     that writes the header, so a hostile site cannot produce one. An
+//     absent Origin is refused too: nothing that is not a browser has any
+//     business here, and a local process that wants a secret already has
+//     `dotvault kv`.
+//   - The gate is a control on *browsers*, and only that. A local process
+//     can write any Origin it likes, here or over the API socket (the two
+//     listeners share one mux, so with api.enabled these routes answer
+//     there as well). That grants nothing new: the same process can already
+//     read every secret through /api/v1/secrets/ and borrow the token.
 //   - Every endpoint is a POST, including the two that only read. Chrome
 //     does not attach Origin to a GET an extension sends to a host it holds
 //     permission for, so a GET could not be gated on the header at all.
@@ -102,19 +109,35 @@ func (s *Server) configureBrowser(sc ServerConfig) error {
 	}
 	backend, err := logins.NewVaultBackend(sc.Vault, sc.VaultCfg.KVMount, sc.VaultCfg.UserPrefix, sc.Username, s.browserPath)
 	if err != nil {
-		return fmt.Errorf("browser extension logins: %w", err)
+		// Not fatal, like a filesystem or a volume plugin that cannot be
+		// built: the daemon still syncs and serves everything else, and the
+		// extension is told the feature is off.
+		slog.Error("browser extension logins disabled: the logins folder could not be bound", "error", err)
+		return nil
 	}
-	s.logins = logins.New(backend)
+	s.logins = logins.New(backend, logins.WithReserved(s.loginReserved))
 	return nil
 }
 
+// loginReserved reports whether a name in the logins folder is an enrolment's
+// target. Such a secret is rewritten by its engine on its own schedule, so it
+// is never offered, filled or saved over as a login. Asked per request rather
+// than checked once at load, because enrolments are dynamic configuration: a
+// remote document can add one while the daemon runs.
+func (s *Server) loginReserved(name string) bool {
+	_, managed := s.getEnrolments()[s.browserPath+"/"+name]
+	return managed
+}
+
 // extensionAdmitted reports whether origin is one of the configured
-// extension origins. The comparison is an exact string match against values
-// config load already normalised; there is no pattern, prefix or
-// case-folding here for a near-miss to slip through.
+// extension origins. The header is lower-cased — scheme and host are
+// case-insensitive, config load stores them lower-cased, and a browser that
+// writes its extension ID in capitals must still be admitted — and then
+// matched whole: there is no pattern or prefix for a near-miss to slip
+// through.
 func (s *Server) extensionAdmitted(origin string) bool {
-	_, ok := s.browserOrigins[origin]
-	return ok && origin != ""
+	_, ok := s.browserOrigins[strings.ToLower(origin)]
+	return ok
 }
 
 // requireExtension gates a handler on the request's Origin and, for an

@@ -83,14 +83,6 @@ func TestBrowserValidation(t *testing.T) {
 		{"root path", func(c *Config) {
 			c.Browser = BrowserConfig{Path: "/"}
 		}, "browser.path"},
-		{"path is an enrolment key", func(c *Config) {
-			c.Enrolments = map[string]Enrolment{"logins": {Engine: "ssh"}}
-			c.Browser = BrowserConfig{Enabled: true, ExtensionOrigins: []string{testExtensionOrigin}}
-		}, `used by enrolment "logins"`},
-		{"path is an enrolment group", func(c *Config) {
-			c.Enrolments = map[string]Enrolment{"sites/prod": {Engine: "ssh"}}
-			c.Browser = BrowserConfig{Enabled: true, Path: "sites", ExtensionOrigins: []string{testExtensionOrigin}}
-		}, `used by enrolment "sites/prod"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := browserBaseConfig()

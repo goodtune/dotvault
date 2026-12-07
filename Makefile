@@ -89,6 +89,7 @@ extension-zip:
 	mkdir -p $(EXT_CHROME_STAGE)
 	cp -R $(EXT_CHROME)/. $(EXT_CHROME_STAGE)/
 	rm -rf $(EXT_CHROME_STAGE)/test
+	find $(EXT_CHROME_STAGE) -name .DS_Store -delete
 	@if [ "$(WINDOWS_VERSION_PARTS)" != "0.0.0" ]; then \
 		sed -i.bak -E 's/"version": "[^"]*"/"version": "$(WINDOWS_VERSION_PARTS)", "version_name": "$(VERSION)"/' $(EXT_CHROME_STAGE)/manifest.json && \
 		rm $(EXT_CHROME_STAGE)/manifest.json.bak; \

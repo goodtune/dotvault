@@ -45,21 +45,23 @@ export function fillLogin(expectedOrigin, username, password, env) {
   const pw = passwords.find((el) => hint(el) !== 'new-password') || passwords[0];
 
   const candidates = inputs.filter(textLike);
-  const marked = candidates.find((el) => ['username', 'email'].includes(hint(el)));
+  const isMarked = (el) => ['username', 'email'].includes(hint(el));
   let user = null;
   if (pw) {
-    // The username is the nearest text field before the password, in the
-    // same form when there is one.
-    const scope = pw.form ? candidates.filter((el) => el.form === pw.form) : candidates;
+    // The username is a text field that shares the password's form — or,
+    // for a password outside any form, one that is also outside any form,
+    // so a search box in the page header's own form is never mistaken for
+    // it. Within that, a field marked as the username wins; otherwise the
+    // nearest one before the password.
+    const scope = candidates.filter((el) => (el.form ?? null) === (pw.form ?? null));
     const before = scope.filter((el) => inputs.indexOf(el) < inputs.indexOf(pw));
-    user = (marked && scope.includes(marked) ? marked : null) || before[before.length - 1] || null;
+    user = scope.find(isMarked) || before[before.length - 1] || null;
   } else {
-    user = marked || null;
+    user = candidates.find(isMarked) || null;
   }
 
-  if (!pw && !user) return 'no-form';
   if (user && username) set(user, username);
-  if (!pw) return 'username-only';
+  if (!pw) return user && username ? 'username-only' : 'no-form';
   set(pw, password);
   pw.focus();
   return 'filled';
@@ -76,7 +78,7 @@ export function readLogin(env) {
   const texts = inputs.filter((el) => ['text', 'email', 'tel'].includes(type(el)) && el.value !== '');
   let user = null;
   if (pw) {
-    const scope = pw.form ? texts.filter((el) => el.form === pw.form) : texts;
+    const scope = texts.filter((el) => (el.form ?? null) === (pw.form ?? null));
     const before = scope.filter((el) => inputs.indexOf(el) < inputs.indexOf(pw));
     user = before[before.length - 1] || null;
   } else {

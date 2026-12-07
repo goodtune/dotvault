@@ -107,15 +107,44 @@ type Service struct {
 	b   Backend
 	now func() time.Time
 
+	// reserved reports names in the folder that are not logins however they
+	// look: paths dotvault writes for itself. Nil reserves nothing.
+	reserved func(name string) bool
+
+	// buildMu serialises index builds, so requests arriving together on an
+	// expired index share one listing instead of each running their own.
+	buildMu sync.Mutex
+
 	mu       sync.Mutex
 	index    map[string]string // name → normalised origin
 	indexAt  time.Time
-	metaWarn bool // an unreadable-metadata warning has been logged
+	gen      uint64 // bumped by forget; a build started before a bump is not installed
+	metaWarn bool   // an unreadable-metadata warning has been logged
+}
+
+// Option configures a Service.
+type Option func(*Service)
+
+// WithReserved names the secrets in the folder that must never be treated as
+// logins: never offered, never filled, never written. The daemon passes the
+// configured enrolment keys, which an engine overwrites on its own schedule.
+// It is a function rather than a set because that configuration can change
+// while the daemon runs.
+func WithReserved(reserved func(name string) bool) Option {
+	return func(s *Service) { s.reserved = reserved }
 }
 
 // New builds a Service over b.
-func New(b Backend) *Service {
-	return &Service{b: b, now: time.Now}
+func New(b Backend, opts ...Option) *Service {
+	s := &Service{b: b, now: time.Now}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
+
+func (s *Service) isReserved(name string) bool {
+	return s.reserved != nil && s.reserved(name)
 }
 
 // validName reports whether name can be a login's secret name: one canonical
@@ -124,6 +153,11 @@ func New(b Backend) *Service {
 func validName(name string) error {
 	if err := kvpath.ValidateName(name); err != nil || strings.ContainsAny(name, `/\`) || strings.TrimSpace(name) != name {
 		return fmt.Errorf("%w: not a login name", ErrInvalid)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: not a login name", ErrInvalid)
+		}
 	}
 	return nil
 }
@@ -136,12 +170,17 @@ func validName(name string) error {
 // usual cause — a policy without read on the metadata path — is persistent,
 // so it is logged once rather than on every page load.
 func (s *Service) siteIndex(ctx context.Context) (map[string]string, error) {
-	s.mu.Lock()
-	if s.index != nil && s.now().Sub(s.indexAt) < indexTTL {
-		idx := s.index
-		s.mu.Unlock()
+	if idx := s.cachedIndex(); idx != nil {
 		return idx, nil
 	}
+	s.buildMu.Lock()
+	defer s.buildMu.Unlock()
+	// Whoever held the lock may have just built what this caller needs.
+	if idx := s.cachedIndex(); idx != nil {
+		return idx, nil
+	}
+	s.mu.Lock()
+	gen := s.gen
 	s.mu.Unlock()
 
 	names, err := s.b.List(ctx)
@@ -158,7 +197,7 @@ func (s *Service) siteIndex(ctx context.Context) (map[string]string, error) {
 		sem      = make(chan struct{}, metaConcurrency)
 	)
 	for _, name := range names {
-		if validName(name) != nil {
+		if validName(name) != nil || s.isReserved(name) {
 			continue
 		}
 		wg.Add(1)
@@ -202,14 +241,34 @@ func (s *Service) siteIndex(ctx context.Context) (map[string]string, error) {
 	if failed == 0 {
 		s.metaWarn = false
 	}
-	s.index, s.indexAt = idx, s.now()
+	// A save that finished while this build was reading has already asked
+	// for the index to be forgotten. Installing what was read before it
+	// would hide the new login for a whole TTL, so this result is used once
+	// and not kept.
+	//
+	// Nor is an index with holes in it kept: a metadata read that failed
+	// may succeed next time, and until then a save for that login's
+	// username would look like a new account and be duplicated.
+	if s.gen == gen && failed == 0 {
+		s.index, s.indexAt = idx, s.now()
+	}
 	return idx, nil
+}
+
+func (s *Service) cachedIndex() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.index != nil && s.now().Sub(s.indexAt) < indexTTL {
+		return s.index
+	}
+	return nil
 }
 
 // forget drops the index so the next listing reflects a save just made.
 func (s *Service) forget() {
 	s.mu.Lock()
 	s.index = nil
+	s.gen++
 	s.mu.Unlock()
 }
 
@@ -237,8 +296,11 @@ func (s *Service) Match(ctx context.Context, origin string) ([]Login, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !found {
-			continue // deleted since the index was built
+		if !found || len(data) == 0 {
+			// Deleted since the index was built, or soft-deleted: KVv2
+			// keeps a deleted secret's metadata, so its site is still
+			// recorded while there is nothing left to fill.
+			continue
 		}
 		username, _ := data[FieldUsername].(string)
 		out = append(out, Login{Name: name, Username: username})
@@ -275,6 +337,9 @@ func (s *Service) Fill(ctx context.Context, name, origin string) (username, pass
 	}
 	if err := validName(name); err != nil {
 		return "", "", err
+	}
+	if s.isReserved(name) {
+		return "", "", ErrNotFound
 	}
 	stored, err := s.storedSite(ctx, name)
 	if err != nil {
@@ -330,6 +395,9 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (string, error) {
 		if err := validName(req.Name); err != nil {
 			return "", err
 		}
+		if s.isReserved(req.Name) {
+			return "", ErrNotFound
+		}
 		stored, err := s.storedSite(ctx, req.Name)
 		if err != nil {
 			return "", err
@@ -340,15 +408,27 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (string, error) {
 		return req.Name, s.update(ctx, req.Name, req.Username, req.Password)
 	}
 
-	// No name: the same username on the same site is the same login.
+	// No name: the same username on the same site is the same login. The
+	// decision between updating and creating is made on a fresh listing, not
+	// a cached one — a login saved on another machine a moment ago must be
+	// updated here, not duplicated.
+	s.forget()
 	existing, err := s.Match(ctx, site)
 	if err != nil {
 		return "", err
 	}
 	for _, l := range existing {
-		if l.Username == req.Username {
-			return l.Name, s.update(ctx, l.Name, req.Username, req.Password)
+		if l.Username != req.Username {
+			continue
 		}
+		// The listing said this login is the site's; the write is about to
+		// rest on that, so it is confirmed against the backend first, as a
+		// named save is.
+		stored, err := s.storedSite(ctx, l.Name)
+		if err != nil || stored != site {
+			continue
+		}
+		return l.Name, s.update(ctx, l.Name, req.Username, req.Password)
 	}
 	return s.create(ctx, site, req.Username, req.Password)
 }
@@ -372,6 +452,40 @@ func (s *Service) update(ctx context.Context, name, username, password string) e
 	return s.b.WriteCAS(ctx, name, next, version)
 }
 
+// adoptOrphan finishes a save that an earlier attempt left half done: a
+// secret at name with this username and no site recorded. That is exactly
+// what a create leaves behind when the data write succeeds and the metadata
+// write does not — typically a policy without patch on the metadata path,
+// which fails the same way every time. Without this, each retry would step
+// past the orphan and write the password again under the next suffix, until
+// the site had nine inert copies of it.
+//
+// A secret with a different username, or one that already has a site, is not
+// an orphan of this save and is left alone.
+func (s *Service) adoptOrphan(ctx context.Context, name, site, username, password string) (bool, error) {
+	meta, found, err := s.b.Meta(ctx, name)
+	if err != nil || !found {
+		return false, nil // cannot tell; step over it rather than guess
+	}
+	if _, err := NormalizeOrigin(meta[MetaURL]); err == nil {
+		return false, nil // a login for some site already
+	}
+	data, _, found, err := s.b.Read(ctx, name)
+	if err != nil || !found {
+		return false, nil
+	}
+	if u, _ := data[FieldUsername].(string); u != username {
+		return false, nil
+	}
+	if err := s.update(ctx, name, username, password); err != nil {
+		return false, err
+	}
+	if err := s.b.SetMeta(ctx, name, map[string]string{MetaURL: site}); err != nil {
+		return false, fmt.Errorf("saved %q but could not record its site, so it will not be offered: %w", name, err)
+	}
+	return true, nil
+}
+
 // create writes a new login under the first free name for the site. The write
 // is "only if absent", so a name taken by anything at all — another account,
 // a secret someone put there by hand — is stepped over rather than replaced.
@@ -383,8 +497,18 @@ func (s *Service) create(ctx context.Context, site, username, password string) (
 		if i > 1 {
 			name = fmt.Sprintf("%s-%d", base, i)
 		}
+		if s.isReserved(name) {
+			continue
+		}
 		err := s.b.WriteCAS(ctx, name, data, 0)
 		if errors.Is(err, ErrConflict) {
+			adopted, err := s.adoptOrphan(ctx, name, site, username, password)
+			if err != nil {
+				return "", err
+			}
+			if adopted {
+				return name, nil
+			}
 			continue
 		}
 		if err != nil {

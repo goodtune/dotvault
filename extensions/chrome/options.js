@@ -8,7 +8,7 @@ function say(text, bad = false) {
   $('result').hidden = false;
 }
 
-$('origin').textContent = `chrome-extension://${chrome.runtime.id}`;
+$('origin').textContent = new URL(chrome.runtime.getURL('')).origin;
 
 const { base } = await chrome.runtime.sendMessage({ type: 'getBase' });
 $('address').value = base === DEFAULT_BASE ? '' : base.replace(/^http:\/\//, '');

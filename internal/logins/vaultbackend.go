@@ -79,7 +79,9 @@ func (b *vaultBackend) List(ctx context.Context) ([]string, error) {
 
 func (b *vaultBackend) Read(ctx context.Context, name string) (map[string]any, int, bool, error) {
 	secret, err := b.store.Read(ctx, b.rel(name))
-	if err != nil || secret == nil {
+	// A soft-deleted secret reads back with its version metadata and no
+	// data; for a login that is the same as not being there.
+	if err != nil || secret == nil || secret.Data == nil {
 		return nil, 0, false, err
 	}
 	return secret.Data, secret.Version, true, nil

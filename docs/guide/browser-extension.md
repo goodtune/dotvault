@@ -31,17 +31,17 @@ The Vault token that dotvault uses needs these capabilities, in addition to the 
 
 ```hcl
 path "kv/metadata/users/{{identity.entity.aliases.<MOUNT_ACCESSOR>.name}}/logins/*" {
-  capabilities = ["create", "read", "update", "patch", "list"]
+  capabilities = ["read", "list", "patch"]
 }
 ```
 
-`read` and `list` let the daemon find the logins for a site. `create`, `update` and `patch` let it record the site when you save a login. See [KV Engine & Policies](../vault/policies.md).
+`read` and `list` let the daemon find the logins for a site. `patch` lets it record the site when you save a login. See [KV Engine & Policies](../vault/policies.md).
 
 See the [config reference](../configuration/config-reference.md#browser-section) for every field.
 
 ## Install the extension
 
-1. Download `dotvault-chrome-<version>.zip` from the release and unpack it, or use the `extensions/chrome` directory of a checkout.
+1. Download `dotvault-chrome-<version>.zip` from the [release page](https://github.com/goodtune/dotvault/releases) and unpack it, or use the `extensions/chrome` directory of a checkout. Releases before the one that introduced the extension do not have the zip.
 2. Open `chrome://extensions`.
 3. Turn on **Developer mode**.
 4. Select **Load unpacked** and choose the unpacked directory.

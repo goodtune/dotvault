@@ -53,6 +53,7 @@ func GenerateText(cfg *config.Config) (string, error) {
 	e.writeFUSE(cfg.FUSE)
 	e.writeDocker(cfg.Docker)
 	e.writeClientCert(cfg.ClientCert)
+	e.writeBrowser(cfg.Browser)
 	e.writeSSH(cfg.SSH)
 	e.writeRules(cfg.Rules)
 	e.writeEnrolments(cfg.Enrolments)
@@ -426,6 +427,22 @@ func (e *emitter) writeDocker(d config.DockerConfig) {
 	e.writeString("VolumeDir", d.VolumeDir)
 	// The raw string, not the parsed duration — see writeFUSE.
 	e.writeString("CacheTTL", d.RawCacheTTL)
+	e.WriteString("\r\n")
+}
+
+// writeBrowser emits the browser extension section. The key is deleted first
+// and recreated so an origin list removed from the YAML is cleared on
+// re-import rather than left admitting an extension the policy no longer
+// names; the list is emitted whenever it is non-nil, so an explicitly empty
+// one — a revocation — survives the round trip.
+func (e *emitter) writeBrowser(b config.BrowserConfig) {
+	e.writeKeyDeletion(rootKey + `\Browser`)
+	e.writeKey(rootKey + `\Browser`)
+	e.writeBool("Enabled", b.Enabled)
+	e.writeString("Path", b.Path)
+	if b.ExtensionOrigins != nil {
+		e.writeMultiString("ExtensionOrigins", b.ExtensionOrigins)
+	}
 	e.WriteString("\r\n")
 }
 

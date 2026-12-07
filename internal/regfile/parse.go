@@ -935,6 +935,20 @@ func applyValues(cfg *config.Config, values map[valueKey]regValue, rules map[str
 		return err
 	}
 
+	// Browser (extension admission to the login endpoints).
+	browserKey := rootKey + `\Browser`
+	if err := applyBool(&cfg.Browser.Enabled, browserKey, "Enabled"); err != nil {
+		return err
+	}
+	if err := apply(&cfg.Browser.Path, browserKey, "Path"); err != nil {
+		return err
+	}
+	if v, ok, err := getMultiString(browserKey, "ExtensionOrigins"); err != nil {
+		return err
+	} else if ok {
+		cfg.Browser.ExtensionOrigins = v
+	}
+
 	// SSH (admin-owned host-CA trust material).
 	sshKey := rootKey + `\SSH`
 	if err := applyBool(&cfg.SSH.InsecureIgnoreHostKey, sshKey, "InsecureIgnoreHostKey"); err != nil {

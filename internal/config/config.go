@@ -119,6 +119,7 @@ type Config struct {
 	FUSE          FUSEConfig           `yaml:"fuse,omitempty"`
 	Docker        DockerConfig         `yaml:"docker,omitempty"`
 	ClientCert    ClientCertConfig     `yaml:"client_cert,omitempty"`
+	Browser       BrowserConfig        `yaml:"browser,omitempty"`
 	SSH           SSHConfig            `yaml:"ssh,omitempty"`
 	RemoteConfig  RemoteConfig         `yaml:"remote_config,omitempty"`
 	Rules         []Rule               `yaml:"rules"`
@@ -1458,6 +1459,13 @@ func (c *Config) validate() error {
 	// Client certificate section. Validated unconditionally for the same
 	// reason as the three above.
 	if err := c.validateClientCert(); err != nil {
+		return err
+	}
+
+	// Browser extension section. Its shape is validated unconditionally for
+	// the same reason as the four above; what only an enabled section needs
+	// is checked inside.
+	if err := c.validateBrowser(); err != nil {
 		return err
 	}
 

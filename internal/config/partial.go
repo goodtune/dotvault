@@ -30,6 +30,7 @@ type Partial struct {
 // dropping it would mask a real deployment mistake.
 var partialStaticSections = []string{
 	"agent",
+	"browser",
 	"bypass_system_config",
 	"client_cert",
 	"docker",

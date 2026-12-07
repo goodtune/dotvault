@@ -341,6 +341,14 @@ type registryLayer struct {
 	ClientCertKeyType    string
 	ClientCertKeyBits    *uint32
 
+	// Browser (extension admission to the login endpoints).
+	// BrowserExtensionOrigins is nil when the value is absent and non-nil,
+	// possibly empty, when it is present: an empty list is a revocation and
+	// must override a base config's entries, as Web EditablePaths does.
+	BrowserEnabled          *uint32
+	BrowserPath             string
+	BrowserExtensionOrigins []string
+
 	// SSH: the certificate_authorities list and insecure_ignore_host_key flag
 	// are admin-owned policy, so — like every other config section — they
 	// round-trip through this registry loader, .reg, and YAML alike. The
@@ -574,6 +582,24 @@ func readRegistryLayerAt(root registry.Key, policyPath string) (registryLayer, b
 		layer.DockerSocket, _ = readRegString(dockerk, "Socket")
 		layer.DockerVolumeDir, _ = readRegString(dockerk, "VolumeDir")
 		layer.DockerCacheTTL, _ = readRegString(dockerk, "CacheTTL")
+	}
+
+	// Read Browser subkey (extension admission to the login endpoints).
+	browserk, err := registry.OpenKey(root, policyPath+`\Browser`, registry.READ)
+	if err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return layer, false, fmt.Errorf("open Browser policy key: %w", err)
+	}
+	if err == nil {
+		defer browserk.Close()
+		// Strict: Enabled admits a foreign origin to the secrets it serves,
+		// so a mistyped value must fail startup rather than read as either
+		// answer.
+		layer.BrowserEnabled, err = readRegDWORDStrict(browserk, "Enabled")
+		if err != nil {
+			return layer, false, fmt.Errorf("read Browser\\Enabled: %w", err)
+		}
+		layer.BrowserPath, _ = readRegString(browserk, "Path")
+		layer.BrowserExtensionOrigins = readRegMultiString(browserk, "ExtensionOrigins")
 	}
 
 	// Read ClientCert subkey (client certificates served to other tools).
@@ -819,6 +845,15 @@ func applyRegistryLayer(cfg *Config, layer registryLayer) {
 	}
 	if layer.DockerCacheTTL != "" {
 		cfg.Docker.RawCacheTTL = layer.DockerCacheTTL
+	}
+	if layer.BrowserEnabled != nil {
+		cfg.Browser.Enabled = *layer.BrowserEnabled != 0
+	}
+	if layer.BrowserPath != "" {
+		cfg.Browser.Path = layer.BrowserPath
+	}
+	if layer.BrowserExtensionOrigins != nil {
+		cfg.Browser.ExtensionOrigins = layer.BrowserExtensionOrigins
 	}
 	if layer.ClientCertEnabled != nil {
 		cfg.ClientCert.Enabled = *layer.ClientCertEnabled != 0

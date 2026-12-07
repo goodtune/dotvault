@@ -452,6 +452,7 @@ func TestStaticSectionsCoverConfig(t *testing.T) {
 		"FUSE":               "static",  // the filesystem is mounted once, after the first successful auth
 		"Docker":             "static",  // the plugin socket is bound once at startup
 		"ClientCert":         "static",  // the served certificate source is chosen once at startup
+		"Browser":            "static",  // the login routes and the admitted origins are fixed when the web server is built
 		"RemoteConfig":       "dynamic", // fetcher rebuilt by the loader, cadence re-derived by the loop
 		"Rules":              "dynamic",
 		"Enrolments":         "dynamic",

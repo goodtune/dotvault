@@ -28,6 +28,9 @@ jobs:
       - name: Run tests
         run: go test ./...
 
+      - name: Browser extension unit tests
+        run: make extension-test
+
       - name: Build binary
         run: CGO_ENABLED=0 go build -o dotvault ./cmd/dotvault
 

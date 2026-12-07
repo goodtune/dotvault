@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "dotvault",
+  "version": "0.1.0",
+  "description": "Fill and save website logins kept in your own dotvault key space, through the local dotvault daemon.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0iLMCfy1CNYCEuGfeiqV6kfRLSg840L7XLUW3L0enttanLrdzrJKo1F/sKE6KLgYOXr70OZra8rzkGCvj/HCaHlhAypdarcs4g1GlCut+DRFZArut0uwo95elCLlVUtfKS08seM32hTm03In62SGLLz5imHNhXpHK3AHNqxqJ87mqZMmg7dvLEXOSwXCT4bl51VR7irsM6nis7bLNJ0JiSMnd44BjIhMiJoZyLVYmMtyut2Y3VxDE3lmxfr0CMhInfuKmNtgq638d/OOngt1BbjGWGtn3lPww4L3gVZUMza1Uub8stD8u9mv406BElz5wQjJQeW6gx4Coi7m030EgQIDAQAB",
+  "minimum_chrome_version": "111",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "dotvault",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "http://[::1]/*"]
+}

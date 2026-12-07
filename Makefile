@@ -70,6 +70,32 @@ endif
 test:
 	go test ./...
 
+# Browser extension (extensions/chrome/). Plain JavaScript with no build step
+# and no dependencies: the tests run on Node's built-in runner, and the zip is
+# the directory itself minus the tests, with the release version stamped into
+# the manifest. Chrome requires a purely numeric version, so the semver core
+# is used and the full describe string goes in version_name; an untagged build
+# keeps the manifest's own version.
+EXT_CHROME := extensions/chrome
+EXT_CHROME_STAGE := dist/extension-chrome
+
+.PHONY: extension-test
+extension-test:
+	cd $(EXT_CHROME) && node --test test/*.test.js
+
+.PHONY: extension-zip
+extension-zip:
+	rm -rf $(EXT_CHROME_STAGE) dist/dotvault-chrome-$(VERSION).zip
+	mkdir -p $(EXT_CHROME_STAGE)
+	cp -R $(EXT_CHROME)/. $(EXT_CHROME_STAGE)/
+	rm -rf $(EXT_CHROME_STAGE)/test
+	@if [ "$(WINDOWS_VERSION_PARTS)" != "0.0.0" ]; then \
+		sed -i.bak -E 's/"version": "[^"]*"/"version": "$(WINDOWS_VERSION_PARTS)", "version_name": "$(VERSION)"/' $(EXT_CHROME_STAGE)/manifest.json && \
+		rm $(EXT_CHROME_STAGE)/manifest.json.bak; \
+	fi
+	cd $(EXT_CHROME_STAGE) && zip -qr ../dotvault-chrome-$(VERSION).zip .
+	@echo dist/dotvault-chrome-$(VERSION).zip
+
 # Build the native bridge into the Python package directory for local use
 # (pytest, editable installs). The .h header go emits alongside it is not
 # needed at runtime and is removed so it never lands in a wheel.

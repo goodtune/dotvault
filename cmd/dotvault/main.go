@@ -447,6 +447,7 @@ type staticSections struct {
 	FUSE          config.FUSEConfig
 	Docker        config.DockerConfig
 	ClientCert    config.ClientCertConfig
+	Browser       config.BrowserConfig
 	Observability config.ObservabilityConfig
 	HeadersDigest [sha256.Size]byte
 	Bypass        bool
@@ -461,6 +462,7 @@ func staticSectionsOf(c *config.Config) staticSections {
 		FUSE:          c.FUSE,
 		Docker:        c.Docker,
 		ClientCert:    c.ClientCert,
+		Browser:       c.Browser,
 		Observability: c.Observability,
 		HeadersDigest: digestObservabilityHeaders(c.Observability),
 		Bypass:        c.BypassSystemConfig,
@@ -573,6 +575,9 @@ func changedStaticSections(a, b staticSections) []string {
 	}
 	if !reflect.DeepEqual(a.ClientCert, b.ClientCert) {
 		out = append(out, "client_cert")
+	}
+	if !reflect.DeepEqual(a.Browser, b.Browser) {
+		out = append(out, "browser")
 	}
 	if !reflect.DeepEqual(a.Observability, b.Observability) || a.HeadersDigest != b.HeadersDigest {
 		out = append(out, "observability")
@@ -1194,6 +1199,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			AgentCfg:      cfg.Agent,
 			APICfg:        cfg.API,
 			APISocketPath: apiSocket,
+			BrowserCfg:    cfg.Browser,
 			RemoteCfg:     cfg.RemoteConfig,
 			RemoteStatus:  remoteStatus,
 			Rules:         cfg.Rules,

@@ -98,7 +98,7 @@ path "kv/metadata/users/{{identity.entity.aliases.<MOUNT_ACCESSOR>.name}}/logins
 }
 ```
 
-Replace `logins` if you set `browser.path`. Without `read` here the extension lists no logins, and the daemon logs one warning that names the cause. Without `patch` a new login is stored but its site is not, so the extension reports an error and the login is never offered.
+Replace `logins` if you set `browser.path`. Without `read` here the extension lists no logins, and the daemon logs one warning that names the cause. Without `patch` a new login is stored but its site is not, so the extension reports an error and the login is not offered. The secret keeps a `dotvault_pending_site` field. After you grant `patch`, saving the same login again completes that secret; it does not create a second one.
 
 ## Seeding secrets
 

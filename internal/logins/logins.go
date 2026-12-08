@@ -517,16 +517,22 @@ func loginData(base map[string]any, site, username, password string, pending boo
 // this, each retry would step past that orphan and write the password again
 // under the next suffix, until the site had nine inert copies of it.
 //
-// The only thing that identifies such an orphan is FieldPending, which a
-// create sets and removes again on success, naming this very site. Nothing
-// else is evidence. A username, a password and even a url equal to the site
+// What identifies such an orphan is FieldPending, which a create sets and
+// removes again on success, naming this very site. It must also hold the
+// username being saved, so one account's retry does not finish another's
+// save. Without the marker nothing is evidence. A username, a password and even a url equal to the site
 // are all things an ordinary secret someone keeps in the folder can have,
 // and taking that secret over would replace its password and turn it into a
 // browser login; it is stepped over instead, like any other occupied name.
 func (s *Service) adoptOrphan(ctx context.Context, name, site, username, password string) (bool, error) {
 	e, err := s.b.Read(ctx, name)
-	if err != nil || e == nil {
-		return false, nil // cannot tell; step over it rather than guess
+	if err != nil {
+		// Not "occupied, try the next name": a read that failed in passing
+		// would then leave a second copy of the password under a suffix.
+		return false, err
+	}
+	if e == nil {
+		return false, nil // gone, or soft-deleted; the name is still taken
 	}
 	if _, ok := e.site(); ok {
 		return false, nil // a login for some site already
@@ -541,7 +547,7 @@ func (s *Service) adoptOrphan(ctx context.Context, name, site, username, passwor
 	if err := s.b.WriteCAS(ctx, name, data, e.Version); err != nil {
 		return false, err
 	}
-	if err := s.finish(ctx, name, site, data, e.Version+1); err != nil {
+	if err := s.finish(ctx, name, site, username, password, data, e.Version+1); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -553,14 +559,15 @@ func (s *Service) adoptOrphan(ctx context.Context, name, site, username, passwor
 // Recording the site is the step that makes the secret a login, and its
 // failure is the save's failure. Removing the marker afterwards is tidying:
 // the login is already whole, a marker left behind is ignored once the
-// metadata has a site, and the next update removes it anyway. So that write
+// metadata has a site, and the next save of this login through this package
+// removes it anyway. So that write
 // is conditional on nothing having changed and its outcome is not the
 // save's.
-func (s *Service) finish(ctx context.Context, name, site string, data map[string]any, version int) error {
+func (s *Service) finish(ctx context.Context, name, site, username, password string, data map[string]any, version int) error {
 	if err := s.b.SetMeta(ctx, name, map[string]string{MetaURL: site}); err != nil {
 		return fmt.Errorf("saved %q but could not record its site, so it will not be offered: %w", name, err)
 	}
-	done := loginData(data, site, data[FieldUsername].(string), data[FieldPassword].(string), false)
+	done := loginData(data, site, username, password, false)
 	if err := s.b.WriteCAS(ctx, name, done, version); err != nil {
 		slog.Debug("login saved; its pending marker was left for the next update to remove", "login", name, "error", err)
 	}
@@ -600,7 +607,7 @@ func (s *Service) create(ctx context.Context, site, username, password string) (
 		// a site, which means it is never offered and never filled — inert
 		// rather than misfiled — until a retry finishes it. A secret just
 		// created with cas 0 is at version 1.
-		if err := s.finish(ctx, name, site, data, 1); err != nil {
+		if err := s.finish(ctx, name, site, username, password, data, 1); err != nil {
 			return "", err
 		}
 		return name, nil

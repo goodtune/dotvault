@@ -17,6 +17,7 @@ type memBackend struct {
 	version  map[string]int
 	meta     map[string]map[string]string
 	metaErr  map[string]error  // per-name Meta failure
+	readErr  error             // Read failure
 	metaSays map[string]string // per-name site the metadata endpoint reports, when it differs from what a read returns
 	setErr   error             // SetMeta failure
 	metaGets int
@@ -54,6 +55,10 @@ func (m *memBackend) List(context.Context) ([]string, error) {
 
 func (m *memBackend) Read(_ context.Context, name string) (*Entry, error) {
 	m.mu.Lock()
+	if m.readErr != nil {
+		defer m.mu.Unlock()
+		return nil, m.readErr
+	}
 	d, ok := m.data[name]
 	e := &Entry{Data: map[string]any{}, Version: m.version[name], Meta: map[string]string{}}
 	for k, val := range d {
@@ -502,6 +507,9 @@ func TestRepeatedSaveWithFailingMetadataDoesNotMultiply(t *testing.T) {
 	if m.data["example.com"][FieldPassword] != "pw2" || m.meta["example.com"][MetaURL] != "https://example.com" {
 		t.Errorf("orphan not completed: %v %v", m.data["example.com"], m.meta["example.com"])
 	}
+	if _, pending := m.data["example.com"][FieldPending]; pending {
+		t.Errorf("a finished orphan still carries the pending marker: %v", m.data["example.com"])
+	}
 }
 
 // A partial index is used once and not kept, so a metadata read that failed
@@ -723,5 +731,46 @@ func TestUnnamedSaveSkipsALoginRepointedSinceTheListing(t *testing.T) {
 	}
 	if m.data["example.com"][FieldPassword] != "pw1" {
 		t.Errorf("the re-pointed login was written: %v", m.data["example.com"])
+	}
+}
+
+// A marker left on a finished login (its removal is best effort) goes with
+// the login's next save.
+func TestUpdateRemovesALeftoverPendingMarker(t *testing.T) {
+	for _, named := range []string{"example.com", ""} {
+		m := newMem()
+		m.put("example.com", "https://example.com", "alice", "pw1")
+		m.data["example.com"][FieldPending] = "https://example.com"
+		if _, err := New(m).Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw2", Name: named}); err != nil {
+			t.Fatal(err)
+		}
+		d := m.data["example.com"]
+		if _, pending := d[FieldPending]; pending || d[FieldPassword] != "pw2" {
+			t.Errorf("named=%q: after update %v", named, d)
+		}
+	}
+}
+
+// A read that fails while a retry is looking at an occupied name is an error
+// to report, not a reason to write the password again under the next name.
+func TestRetryDoesNotDuplicateWhenTheOrphanCannotBeRead(t *testing.T) {
+	m := newMem()
+	m.setErr = errors.New("permission denied")
+	s := New(m)
+	req := SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw"}
+	if _, err := s.Save(ctx, req); err == nil {
+		t.Fatal("want an error")
+	}
+	m.setErr = nil
+	// The listing finds nothing (the orphan has no site), the create hits
+	// the occupied name, and the read of it fails.
+	boom := errors.New("vault is unwell")
+	m.onRead = func(string) { m.mu.Lock(); m.readErr = boom; m.mu.Unlock() }
+	m.readErr = boom
+	if _, err := s.Save(ctx, req); !errors.Is(err, boom) {
+		t.Fatalf("Save = %v, want the read error", err)
+	}
+	if len(m.data) != 1 {
+		t.Errorf("a duplicate was written: %v", m.data)
 	}
 }

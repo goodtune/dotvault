@@ -73,7 +73,7 @@ All under `/api/v1/browser/`, registered only when `browser.enabled`, every requ
 - `POST /api/v1/browser/status` — `{authenticated, path, version}`; lets the extension show "sign in to dotvault" instead of failing.
 - `POST /api/v1/browser/logins/match` `{origin}` — `{logins: [{name, username}]}` for that origin. Never a password.
 - `POST /api/v1/browser/logins/fill` `{name, origin}` — `{username, password}`; refused unless the secret's stored origin equals `origin`. Logged (path + host) like a reveal.
-- `POST /api/v1/browser/logins/save` `{origin, username, password, name?}` — create, or update with check-and-set when `name` exists; writes data then `custom_metadata`.
+- `POST /api/v1/browser/logins/save` `{origin, username, password, name?}` — create, or update with check-and-set when `name` exists. A create writes the data with a pending marker, then `custom_metadata`, then the data again without the marker.
 
 `internal/vault` gains `ReadKVv2CustomMetadata` / `PatchKVv2CustomMetadata`. A new leaf-ish package `internal/logins` owns the index, matching and the save rules, over the same `vaultfs.Store` binding so no request can address another user's subtree.
 

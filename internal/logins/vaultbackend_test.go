@@ -44,7 +44,7 @@ func (f *fakeKV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
-				"data": d, "metadata": map[string]any{"version": f.version[key]},
+				"data": d, "metadata": map[string]any{"version": f.version[key], "custom_metadata": f.meta[key]},
 			}})
 			return
 		}

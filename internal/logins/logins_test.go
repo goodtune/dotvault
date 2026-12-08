@@ -16,18 +16,20 @@ type memBackend struct {
 	data     map[string]map[string]any
 	version  map[string]int
 	meta     map[string]map[string]string
-	metaErr  map[string]error // per-name Meta failure
-	setErr   error            // SetMeta failure
+	metaErr  map[string]error  // per-name Meta failure
+	metaSays map[string]string // per-name site the metadata endpoint reports, when it differs from what a read returns
+	setErr   error             // SetMeta failure
 	metaGets int
 	onRead   func(name string) // runs inside Read, after the copy is taken
 }
 
 func newMem() *memBackend {
 	return &memBackend{
-		data:    map[string]map[string]any{},
-		version: map[string]int{},
-		meta:    map[string]map[string]string{},
-		metaErr: map[string]error{},
+		data:     map[string]map[string]any{},
+		version:  map[string]int{},
+		meta:     map[string]map[string]string{},
+		metaErr:  map[string]error{},
+		metaSays: map[string]string{},
 	}
 }
 
@@ -50,20 +52,25 @@ func (m *memBackend) List(context.Context) ([]string, error) {
 	return names, nil
 }
 
-func (m *memBackend) Read(_ context.Context, name string) (map[string]any, int, bool, error) {
+func (m *memBackend) Read(_ context.Context, name string) (*Entry, error) {
 	m.mu.Lock()
 	d, ok := m.data[name]
-	v := m.version[name]
-	cp := map[string]any{}
+	e := &Entry{Data: map[string]any{}, Version: m.version[name], Meta: map[string]string{}}
 	for k, val := range d {
-		cp[k] = val
+		e.Data[k] = val
+	}
+	for k, val := range m.meta[name] {
+		e.Meta[k] = val
 	}
 	hook := m.onRead
 	m.mu.Unlock()
 	if hook != nil {
 		hook(name)
 	}
-	return cp, v, ok, nil
+	if !ok {
+		return nil, nil
+	}
+	return e, nil
 }
 
 func (m *memBackend) WriteCAS(_ context.Context, name string, data map[string]any, cas int) error {
@@ -86,6 +93,9 @@ func (m *memBackend) Meta(_ context.Context, name string) (map[string]string, bo
 	}
 	if _, ok := m.data[name]; !ok {
 		return nil, false, nil
+	}
+	if site, ok := m.metaSays[name]; ok {
+		return map[string]string{MetaURL: site}, true, nil
 	}
 	return m.meta[name], true, nil
 }
@@ -518,5 +528,68 @@ func TestMatchSkipsALoginWithNoData(t *testing.T) {
 	m.data["example.com"] = map[string]any{}
 	if got, _ := New(m).Match(ctx, "https://example.com"); len(got) != 0 {
 		t.Errorf("Match = %v, want nothing", got)
+	}
+}
+
+// The site and the password are taken from one read. If the metadata endpoint
+// still says the old site while the secret now belongs to another, the old
+// site's page gets nothing — in particular not the replacement's password.
+func TestFillChecksTheSiteThatCameWithThePassword(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://other.example", "mallory", "replacement-pw")
+	m.metaSays["example.com"] = "https://example.com" // a separate request's stale answer
+	s := New(m)
+	u, p, err := s.Fill(ctx, "example.com", "https://example.com")
+	if !errors.Is(err, ErrOriginMismatch) || u != "" || p != "" {
+		t.Fatalf("Fill = %q, %q, %v; want ErrOriginMismatch and nothing", u, p, err)
+	}
+	// And the stale index does not get it listed either.
+	if got, _ := s.Match(ctx, "https://example.com"); len(got) != 0 {
+		t.Errorf("Match offered a login whose own read says another site: %v", got)
+	}
+	// Nor written to by a save for the old site.
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "mallory", Password: "x", Name: "example.com"}); !errors.Is(err, ErrOriginMismatch) {
+		t.Errorf("named Save = %v, want ErrOriginMismatch", err)
+	}
+	if m.data["example.com"][FieldPassword] != "replacement-pw" {
+		t.Error("the other site's login was written")
+	}
+}
+
+// An ordinary secret in the folder that happens to share the username is not
+// an interrupted save. Saving a website login must leave it exactly as it
+// was and take the next name.
+func TestSaveDoesNotTakeOverAnOrdinarySecret(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data map[string]any
+	}{
+		{"same username, no site anywhere", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me"}},
+		{"same username, url for another site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "https://other.example"}},
+		{"same username, url that is not a site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "see the wiki"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMem()
+			m.data["example.com"] = tc.data
+			m.version["example.com"] = 1
+			name, err := New(m).Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "new"})
+			if err != nil || name != "example.com-2" {
+				t.Fatalf("Save = %q, %v; want example.com-2", name, err)
+			}
+			if m.data["example.com"][FieldPassword] != "keep-me" || m.version["example.com"] != 1 || len(m.meta["example.com"]) != 0 {
+				t.Errorf("the ordinary secret was changed: %v v%d meta %v", m.data["example.com"], m.version["example.com"], m.meta["example.com"])
+			}
+		})
+	}
+}
+
+func TestSaveRecordsTheSiteInTheSecretToo(t *testing.T) {
+	m := newMem()
+	s := New(m)
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com/login", Username: "alice", Password: "pw"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.data["example.com"][FieldURL]; got != "https://example.com" {
+		t.Errorf("url field = %v", got)
 	}
 }

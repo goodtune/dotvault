@@ -40,6 +40,13 @@ type Secret struct {
 	// staleness checks see something meaningful. Zero when the server
 	// returned no version metadata.
 	CreatedTime time.Time
+
+	// CustomMetadata is the secret's custom_metadata as the data read itself
+	// returned it. A caller that must decide something about the data on the
+	// strength of the metadata (is this login for that site?) reads both
+	// from one response this way, rather than from two requests another
+	// writer could land between. Nil when the secret has none.
+	CustomMetadata map[string]string
 }
 
 // Client wraps the Vault API client.
@@ -144,10 +151,21 @@ func (c *Client) ReadKVv2(ctx context.Context, mount, path string) (*Secret, err
 		created = secret.VersionMetadata.CreatedTime
 	}
 
+	var custom map[string]string
+	for k, v := range secret.CustomMetadata {
+		if str, ok := v.(string); ok {
+			if custom == nil {
+				custom = make(map[string]string, len(secret.CustomMetadata))
+			}
+			custom[k] = str
+		}
+	}
+
 	return &Secret{
-		Data:        secret.Data,
-		Version:     version,
-		CreatedTime: created,
+		Data:           secret.Data,
+		Version:        version,
+		CreatedTime:    created,
+		CustomMetadata: custom,
 	}, nil
 }
 

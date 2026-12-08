@@ -23,6 +23,13 @@ const (
 	FieldUsername = "username"
 	FieldPassword = "password"
 
+	// FieldURL is a third data field a save writes: the site the login was
+	// saved for. It is not what matching or filling go by — that is MetaURL,
+	// which can be read without the secret's data. It is there for a person
+	// reading the secret, and as the durable record that lets a save whose
+	// metadata write failed be recognised and finished later (adoptOrphan).
+	FieldURL = "url"
+
 	// indexTTL bounds how stale the name → site index may be. It is also how
 	// long a login saved on another machine takes to be offered here.
 	indexTTL = 30 * time.Second
@@ -69,9 +76,10 @@ type Backend interface {
 	// that are themselves folders are not logins and are not returned.
 	List(ctx context.Context) ([]string, error)
 
-	// Read returns a login's data and current version; found is false when
-	// no secret has that name.
-	Read(ctx context.Context, name string) (data map[string]any, version int, found bool, err error)
+	// Read returns a login as one consistent snapshot — data, version and
+	// custom metadata from the same response — or nil when no secret has
+	// that name.
+	Read(ctx context.Context, name string) (*Entry, error)
 
 	// WriteCAS writes data only if the secret is still at version cas, with
 	// 0 meaning "only if absent". A refusal satisfies errors.Is(ErrConflict).
@@ -83,6 +91,23 @@ type Backend interface {
 
 	// SetMeta merges meta into the secret's custom metadata.
 	SetMeta(ctx context.Context, name string, meta map[string]string) error
+}
+
+// Entry is one login as a single read returned it. Meta is the custom
+// metadata that came back with the data, not a second request's answer, so a
+// decision about Data made on the strength of Meta cannot be split by another
+// writer.
+type Entry struct {
+	Data    map[string]any
+	Version int
+	Meta    map[string]string
+}
+
+// site returns the site recorded on the entry, and false when there is none
+// usable — in which case it is not a login any page may be given.
+func (e *Entry) site() (string, bool) {
+	site, err := NormalizeOrigin(e.Meta[MetaURL])
+	return site, err == nil
 }
 
 // Login is what a listing reveals about one login: enough to tell two
@@ -292,44 +317,34 @@ func (s *Service) Match(ctx context.Context, origin string) ([]Login, error) {
 
 	out := make([]Login, 0, len(names))
 	for _, name := range names {
-		data, _, found, err := s.b.Read(ctx, name)
+		e, err := s.b.Read(ctx, name)
 		if err != nil {
 			return nil, err
 		}
-		if !found || len(data) == 0 {
+		if e == nil || len(e.Data) == 0 {
 			// Deleted since the index was built, or soft-deleted: KVv2
 			// keeps a deleted secret's metadata, so its site is still
 			// recorded while there is nothing left to fill.
 			continue
 		}
-		username, _ := data[FieldUsername].(string)
+		// The index said this login is the site's. The read just made says
+		// so itself, and is newer.
+		if got, ok := e.site(); !ok || got != site {
+			continue
+		}
+		username, _ := e.Data[FieldUsername].(string)
 		out = append(out, Login{Name: name, Username: username})
 	}
 	return out, nil
 }
 
-// storedSite reads the site recorded on a login, straight from the backend
-// rather than from the index: this is the check a fill and a named save rest
-// on, and a 30-second-old answer is not good enough for it.
-func (s *Service) storedSite(ctx context.Context, name string) (string, error) {
-	meta, found, err := s.b.Meta(ctx, name)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", ErrNotFound
-	}
-	site, err := NormalizeOrigin(meta[MetaURL])
-	if err != nil {
-		// A secret in the folder with no usable site on it is not a login
-		// any page may be given.
-		return "", ErrOriginMismatch
-	}
-	return site, nil
-}
-
 // Fill returns the credentials of the login called name, provided it is
 // recorded for origin's site.
+//
+// The site and the credentials come from one read. Checking the site with one
+// request and fetching the password with another would leave a gap: a login
+// replaced in between, by one for a different site, would have its new
+// password handed to the old site's page.
 func (s *Service) Fill(ctx context.Context, name, origin string) (username, password string, err error) {
 	site, err := NormalizeOrigin(origin)
 	if err != nil {
@@ -341,25 +356,21 @@ func (s *Service) Fill(ctx context.Context, name, origin string) (username, pass
 	if s.isReserved(name) {
 		return "", "", ErrNotFound
 	}
-	stored, err := s.storedSite(ctx, name)
+	e, err := s.b.Read(ctx, name)
 	if err != nil {
 		return "", "", err
 	}
-	if stored != site {
-		return "", "", ErrOriginMismatch
-	}
-	data, _, found, err := s.b.Read(ctx, name)
-	if err != nil {
-		return "", "", err
-	}
-	if !found {
+	if e == nil {
 		return "", "", ErrNotFound
 	}
-	password, ok := data[FieldPassword].(string)
+	if stored, ok := e.site(); !ok || stored != site {
+		return "", "", ErrOriginMismatch
+	}
+	password, ok := e.Data[FieldPassword].(string)
 	if !ok || password == "" {
 		return "", "", fmt.Errorf("%w: it has no password", ErrNotFound)
 	}
-	username, _ = data[FieldUsername].(string)
+	username, _ = e.Data[FieldUsername].(string)
 	return username, password, nil
 }
 
@@ -398,14 +409,7 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (string, error) {
 		if s.isReserved(req.Name) {
 			return "", ErrNotFound
 		}
-		stored, err := s.storedSite(ctx, req.Name)
-		if err != nil {
-			return "", err
-		}
-		if stored != site {
-			return "", ErrOriginMismatch
-		}
-		return req.Name, s.update(ctx, req.Name, req.Username, req.Password)
+		return req.Name, s.update(ctx, req.Name, site, req.Username, req.Password)
 	}
 
 	// No name: the same username on the same site is the same login. The
@@ -421,63 +425,79 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (string, error) {
 		if l.Username != req.Username {
 			continue
 		}
-		// The listing said this login is the site's; the write is about to
-		// rest on that, so it is confirmed against the backend first, as a
-		// named save is.
-		stored, err := s.storedSite(ctx, l.Name)
-		if err != nil || stored != site {
-			continue
+		err := s.update(ctx, l.Name, site, req.Username, req.Password)
+		if errors.Is(err, ErrOriginMismatch) || errors.Is(err, ErrNotFound) {
+			continue // re-pointed or removed since the listing
 		}
-		return l.Name, s.update(ctx, l.Name, req.Username, req.Password)
+		return l.Name, err
 	}
 	return s.create(ctx, site, req.Username, req.Password)
 }
 
-// update changes the two login fields of an existing secret, keeping every
-// other field, with a check-and-set against the version it read.
-func (s *Service) update(ctx context.Context, name, username, password string) error {
-	data, version, found, err := s.b.Read(ctx, name)
+// update changes the login fields of an existing secret that is recorded for
+// site, keeping every other field.
+//
+// One read supplies the site check, the data to merge into and the version
+// the write is conditional on, so the secret that was checked is the secret
+// that is written: if anything replaces it in between, the check-and-set
+// refuses.
+func (s *Service) update(ctx context.Context, name, site, username, password string) error {
+	e, err := s.b.Read(ctx, name)
 	if err != nil {
 		return err
 	}
-	if !found {
+	if e == nil {
 		return ErrNotFound
 	}
-	next := make(map[string]any, len(data)+2)
-	for k, v := range data {
+	if stored, ok := e.site(); !ok || stored != site {
+		return ErrOriginMismatch
+	}
+	return s.b.WriteCAS(ctx, name, loginData(e.Data, site, username, password), e.Version)
+}
+
+// loginData returns base with the login fields set, leaving base itself and
+// every field it does not own alone.
+func loginData(base map[string]any, site, username, password string) map[string]any {
+	next := make(map[string]any, len(base)+3)
+	for k, v := range base {
 		next[k] = v
 	}
 	next[FieldUsername] = username
 	next[FieldPassword] = password
-	return s.b.WriteCAS(ctx, name, next, version)
+	next[FieldURL] = site
+	return next
 }
 
-// adoptOrphan finishes a save that an earlier attempt left half done: a
-// secret at name with this username and no site recorded. That is exactly
-// what a create leaves behind when the data write succeeds and the metadata
-// write does not — typically a policy without patch on the metadata path,
-// which fails the same way every time. Without this, each retry would step
-// past the orphan and write the password again under the next suffix, until
-// the site had nine inert copies of it.
+// adoptOrphan finishes a save that an earlier attempt left half done.
 //
-// A secret with a different username, or one that already has a site, is not
-// an orphan of this save and is left alone.
+// A create writes the secret and then its metadata. When the second write
+// fails — typically a policy without patch on the metadata path, which fails
+// the same way every time — the secret is left with no site on it. Without
+// this, each retry would step past that orphan and write the password again
+// under the next suffix, until the site had nine inert copies of it.
+//
+// What marks a secret as such an orphan is what the interrupted save itself
+// wrote into it: FieldURL naming this very site, beside this username, with
+// no site in the metadata. A matching username alone is not enough. An
+// ordinary secret someone keeps in the folder can have one, and taking it
+// over would replace its password and turn it into a browser login; it is
+// stepped over instead, like any other occupied name.
 func (s *Service) adoptOrphan(ctx context.Context, name, site, username, password string) (bool, error) {
-	meta, found, err := s.b.Meta(ctx, name)
-	if err != nil || !found {
+	e, err := s.b.Read(ctx, name)
+	if err != nil || e == nil {
 		return false, nil // cannot tell; step over it rather than guess
 	}
-	if _, err := NormalizeOrigin(meta[MetaURL]); err == nil {
+	if _, ok := e.site(); ok {
 		return false, nil // a login for some site already
 	}
-	data, _, found, err := s.b.Read(ctx, name)
-	if err != nil || !found {
+	if u, _ := e.Data[FieldUsername].(string); u != username {
 		return false, nil
 	}
-	if u, _ := data[FieldUsername].(string); u != username {
+	marked, _ := e.Data[FieldURL].(string)
+	if for_, err := NormalizeOrigin(marked); err != nil || for_ != site {
 		return false, nil
 	}
-	if err := s.update(ctx, name, username, password); err != nil {
+	if err := s.b.WriteCAS(ctx, name, loginData(e.Data, site, username, password), e.Version); err != nil {
 		return false, err
 	}
 	if err := s.b.SetMeta(ctx, name, map[string]string{MetaURL: site}); err != nil {
@@ -491,7 +511,7 @@ func (s *Service) adoptOrphan(ctx context.Context, name, site, username, passwor
 // a secret someone put there by hand — is stepped over rather than replaced.
 func (s *Service) create(ctx context.Context, site, username, password string) (string, error) {
 	base := SiteName(site)
-	data := map[string]any{FieldUsername: username, FieldPassword: password}
+	data := loginData(nil, site, username, password)
 	for i := 1; i <= maxSiteLogins; i++ {
 		name := base
 		if i > 1 {

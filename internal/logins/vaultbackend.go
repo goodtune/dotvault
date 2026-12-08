@@ -77,14 +77,17 @@ func (b *vaultBackend) List(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-func (b *vaultBackend) Read(ctx context.Context, name string) (map[string]any, int, bool, error) {
-	secret, err := b.store.Read(ctx, b.rel(name))
+func (b *vaultBackend) Read(ctx context.Context, name string) (*Entry, error) {
+	// Straight through the client rather than the store: the store's Secret
+	// has no place for the custom metadata that comes back with the data,
+	// and reading both from one response is the point.
+	secret, err := b.client.ReadKVv2(ctx, b.mount, b.root+name)
 	// A soft-deleted secret reads back with its version metadata and no
 	// data; for a login that is the same as not being there.
 	if err != nil || secret == nil || secret.Data == nil {
-		return nil, 0, false, err
+		return nil, err
 	}
-	return secret.Data, secret.Version, true, nil
+	return &Entry{Data: secret.Data, Version: secret.Version, Meta: secret.CustomMetadata}, nil
 }
 
 func (b *vaultBackend) WriteCAS(ctx context.Context, name string, data map[string]any, cas int) error {

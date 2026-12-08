@@ -6,7 +6,7 @@ The extension is available for Chrome and other Chromium browsers (Edge, Brave, 
 
 ## How it works
 
-A login is an ordinary secret in one folder of your key space, by default `logins/`. It has two fields, `username` and `password`. The website it belongs to is stored on the secret itself as KVv2 custom metadata (`dotvault.url`), so a login saved on one machine is offered on every machine where you run dotvault.
+A login is an ordinary secret in one folder of your key space, by default `logins/`. It has the fields `username` and `password`, and a `url` field that shows which site it was saved for. The website that dotvault matches on is stored on the secret itself as KVv2 custom metadata (`dotvault.url`), so a login saved on one machine is offered on every machine where you run dotvault.
 
 When you open the extension on a page, it asks the daemon which logins belong to that site and lists them by username. When you choose one, the daemon returns the credentials and the extension types them into the page. Nothing is filled until you choose a login.
 
@@ -68,7 +68,7 @@ Some sites ask for the username first and the password on the next step. On thos
 
 If the site already has a login with that username, dotvault updates its password. If not, dotvault creates a new login. The first login for a site is named after its host (`logins/github.com`). More accounts on the same site get a number (`logins/github.com-2`).
 
-You can also manage logins with `dotvault kv`, the web UI or the filesystem mount, because they are ordinary secrets. To make a secret that you created by hand appear in the extension, set its site:
+You can also manage logins with `dotvault kv`, the web UI or the filesystem mount, because they are ordinary secrets. dotvault never takes over a secret that it did not create: if the name it would use for a new login is already in use, it uses the next one and leaves the existing secret unchanged. To make a secret that you created by hand appear in the extension, set its site:
 
 ```sh
 vault kv metadata patch -custom-metadata=dotvault.url=https://example.com kv/users/<you>/logins/example.com

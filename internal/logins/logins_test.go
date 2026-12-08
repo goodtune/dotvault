@@ -567,6 +567,7 @@ func TestSaveDoesNotTakeOverAnOrdinarySecret(t *testing.T) {
 		{"same username, no site anywhere", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me"}},
 		{"same username, url for another site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "https://other.example"}},
 		{"same username, url that is not a site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "see the wiki"}},
+		{"same username, a page address on this site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "https://example.com/account/login"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newMem()
@@ -591,5 +592,47 @@ func TestSaveRecordsTheSiteInTheSecretToo(t *testing.T) {
 	}
 	if got := m.data["example.com"][FieldURL]; got != "https://example.com" {
 		t.Errorf("url field = %v", got)
+	}
+}
+
+// An update changes the username and password and nothing else: a url the
+// secret already carries is its owner's, not the save's.
+func TestUpdateKeepsAnExistingURLField(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	m.data["example.com"][FieldURL] = "https://example.com/account/login"
+	if _, err := New(m).Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw2"}); err != nil {
+		t.Fatal(err)
+	}
+	d := m.data["example.com"]
+	if d[FieldPassword] != "pw2" || d[FieldURL] != "https://example.com/account/login" {
+		t.Errorf("after update: %v", d)
+	}
+}
+
+// A login re-pointed at another site after the listing but before the write
+// is not written to; the save makes a new login for this site instead.
+func TestUnnamedSaveSkipsALoginRepointedSinceTheListing(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	s := New(m)
+	reads := 0
+	m.onRead = func(name string) {
+		if name != "example.com" {
+			return
+		}
+		reads++
+		if reads == 1 { // the listing's read; the update's read comes next
+			m.mu.Lock()
+			m.meta[name][MetaURL] = "https://moved.example"
+			m.mu.Unlock()
+		}
+	}
+	name, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw2"})
+	if err != nil || name != "example.com-2" {
+		t.Fatalf("Save = %q, %v; want a new login example.com-2", name, err)
+	}
+	if m.data["example.com"][FieldPassword] != "pw1" {
+		t.Errorf("the re-pointed login was written: %v", m.data["example.com"])
 	}
 }

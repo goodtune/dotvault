@@ -22,48 +22,48 @@ type VaultClient interface {
 }
 
 type vaultBackend struct {
-	store  vaultfs.Store
-	cas    vaultfs.CASWriter
 	client VaultClient
 	mount  string
-	folder string // "logins"
-	root   string // "users/gary/logins/"
+	root   string // "users/gary/logins/", always ends in "/"
 }
 
 // NewVaultBackend binds a Backend to one folder of one user's key space.
 //
-// The data side goes through vaultfs.NewStore — the same binding the mount,
-// the Docker volumes and `dotvault kv` use — so the username and prefix are
-// validated by the one definition. Metadata lives on a different Vault path
-// the store has no operation for, so that path is composed here from the
-// same vaultfs.UserRoot.
+// The username and prefix are validated by vaultfs.NewStore — the binding the
+// mount, the Docker volumes and `dotvault kv` use — so there is one definition
+// of what a safe user root is. The store itself is not used beyond that: a
+// login needs the custom metadata that comes back with a data read, and the
+// metadata endpoints, neither of which the store has. Every operation here
+// instead addresses the secret through the one path method below, so a read,
+// the check-and-set write that follows it, and the metadata calls cannot
+// name different secrets.
 func NewVaultBackend(c VaultClient, kvMount, userPrefix, username, folder string) (Backend, error) {
-	store, err := vaultfs.NewStore(c, kvMount, userPrefix, username)
-	if err != nil {
+	if _, err := vaultfs.NewStore(c, kvMount, userPrefix, username); err != nil {
 		return nil, err
-	}
-	cas, ok := store.(vaultfs.CASWriter)
-	if !ok {
-		return nil, fmt.Errorf("logins: store does not support check-and-set writes")
 	}
 	clean, err := kvpath.CleanEditableRoot(folder)
 	if err != nil {
 		return nil, fmt.Errorf("logins: folder %q: %w", folder, err)
 	}
 	return &vaultBackend{
-		store:  store,
-		cas:    cas,
 		client: c,
 		mount:  kvMount,
-		folder: clean,
 		root:   vaultfs.UserRoot(userPrefix, username) + clean + "/",
 	}, nil
 }
 
-func (b *vaultBackend) rel(name string) string { return b.folder + "/" + name }
+// path is the Vault path of the login called name. Service.validName has
+// already established that name is a single segment; it is checked again here
+// because this is the last point before the path leaves the process.
+func (b *vaultBackend) path(name string) (string, error) {
+	if err := kvpath.ValidateName(name); err != nil || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("%w: not a login name", ErrInvalid)
+	}
+	return b.root + name, nil
+}
 
 func (b *vaultBackend) List(ctx context.Context) ([]string, error) {
-	entries, err := b.store.List(ctx, b.folder)
+	entries, err := b.client.ListKVv2(ctx, b.mount, b.root)
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +78,11 @@ func (b *vaultBackend) List(ctx context.Context) ([]string, error) {
 }
 
 func (b *vaultBackend) Read(ctx context.Context, name string) (*Entry, error) {
-	// Straight through the client rather than the store: the store's Secret
-	// has no place for the custom metadata that comes back with the data,
-	// and reading both from one response is the point.
-	secret, err := b.client.ReadKVv2(ctx, b.mount, b.root+name)
+	p, err := b.path(name)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := b.client.ReadKVv2(ctx, b.mount, p)
 	// A soft-deleted secret reads back with its version metadata and no
 	// data; for a login that is the same as not being there.
 	if err != nil || secret == nil || secret.Data == nil {
@@ -91,7 +92,11 @@ func (b *vaultBackend) Read(ctx context.Context, name string) (*Entry, error) {
 }
 
 func (b *vaultBackend) WriteCAS(ctx context.Context, name string, data map[string]any, cas int) error {
-	err := b.cas.WriteCAS(ctx, b.rel(name), data, cas)
+	p, err := b.path(name)
+	if err != nil {
+		return err
+	}
+	err = b.client.WriteKVv2CAS(ctx, b.mount, p, data, cas)
 	if errors.Is(err, vault.ErrCASMismatch) {
 		return fmt.Errorf("%w: %w", ErrConflict, err)
 	}
@@ -99,9 +104,17 @@ func (b *vaultBackend) WriteCAS(ctx context.Context, name string, data map[strin
 }
 
 func (b *vaultBackend) Meta(ctx context.Context, name string) (map[string]string, bool, error) {
-	return b.client.ReadKVv2CustomMetadata(ctx, b.mount, b.root+name)
+	p, err := b.path(name)
+	if err != nil {
+		return nil, false, err
+	}
+	return b.client.ReadKVv2CustomMetadata(ctx, b.mount, p)
 }
 
 func (b *vaultBackend) SetMeta(ctx context.Context, name string, meta map[string]string) error {
-	return b.client.PatchKVv2CustomMetadata(ctx, b.mount, b.root+name, meta)
+	p, err := b.path(name)
+	if err != nil {
+		return err
+	}
+	return b.client.PatchKVv2CustomMetadata(ctx, b.mount, p, meta)
 }

@@ -193,3 +193,23 @@ func TestNewVaultBackendRefusesBadBinding(t *testing.T) {
 		}
 	}
 }
+
+// The backend is the last point before a path leaves the process, so it
+// refuses a name that is not one segment even though the Service checks too.
+func TestVaultBackendRefusesNamesThatAreNotOneSegment(t *testing.T) {
+	s, f := vaultService(t)
+	for _, name := range []string{"../gh", "a/b", "", "..", `a\b`} {
+		if _, err := s.b.Read(ctx, name); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Read(%q) = %v, want ErrInvalid", name, err)
+		}
+		if err := s.b.WriteCAS(ctx, name, map[string]any{"x": "y"}, 0); !errors.Is(err, ErrInvalid) {
+			t.Errorf("WriteCAS(%q) = %v, want ErrInvalid", name, err)
+		}
+		if err := s.b.SetMeta(ctx, name, map[string]string{MetaURL: "https://example.com"}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("SetMeta(%q) = %v, want ErrInvalid", name, err)
+		}
+	}
+	if len(f.paths) != 0 {
+		t.Errorf("a refused name reached Vault: %v", f.paths)
+	}
+}

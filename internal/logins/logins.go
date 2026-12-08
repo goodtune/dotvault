@@ -18,8 +18,9 @@ const (
 	// belongs to, in NormalizeOrigin's form.
 	MetaURL = "dotvault.url"
 
-	// FieldUsername and FieldPassword are the two data fields of a login.
-	// Any other field on the secret is left exactly as it was.
+	// FieldUsername and FieldPassword are the two data fields a login is
+	// filled from. Every field a save does not own is left exactly as it
+	// was.
 	FieldUsername = "username"
 	FieldPassword = "password"
 
@@ -438,9 +439,16 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (string, error) {
 // site, keeping every other field.
 //
 // One read supplies the site check, the data to merge into and the version
-// the write is conditional on, so the secret that was checked is the secret
-// that is written: if anything replaces it in between, the check-and-set
-// refuses.
+// the write is conditional on, so if the secret's data is replaced in between
+// the check-and-set refuses.
+//
+// What that does not cover is the site itself. KVv2 keeps custom metadata
+// outside a secret's versions, so re-pointing a login at another site does
+// not change its version, and one re-pointed between this read and this
+// write still receives the write. Vault offers no write conditional on
+// metadata, so the gap cannot be closed from here; it needs a second writer
+// editing the same login's site at that moment, and what it gets is a
+// password the first site's user chose to save.
 func (s *Service) update(ctx context.Context, name, site, username, password string) error {
 	e, err := s.b.Read(ctx, name)
 	if err != nil {
@@ -455,8 +463,9 @@ func (s *Service) update(ctx context.Context, name, site, username, password str
 	return s.b.WriteCAS(ctx, name, loginData(e.Data, site, username, password), e.Version)
 }
 
-// loginData returns base with the login fields set, leaving base itself and
-// every field it does not own alone.
+// loginData returns base with the username and password set, and the site
+// recorded if base records none, leaving base itself and every other field
+// alone.
 func loginData(base map[string]any, site, username, password string) map[string]any {
 	next := make(map[string]any, len(base)+3)
 	for k, v := range base {
@@ -464,7 +473,12 @@ func loginData(base map[string]any, site, username, password string) map[string]
 	}
 	next[FieldUsername] = username
 	next[FieldPassword] = password
-	next[FieldURL] = site
+	// The site is written when the secret has no url of its own. A login
+	// somebody made by hand may keep a fuller address there, and an update
+	// that only changes the password has no business replacing it.
+	if existing, _ := next[FieldURL].(string); existing == "" {
+		next[FieldURL] = site
+	}
 	return next
 }
 
@@ -493,8 +507,10 @@ func (s *Service) adoptOrphan(ctx context.Context, name, site, username, passwor
 	if u, _ := e.Data[FieldUsername].(string); u != username {
 		return false, nil
 	}
-	marked, _ := e.Data[FieldURL].(string)
-	if for_, err := NormalizeOrigin(marked); err != nil || for_ != site {
+	// Compared exactly, not after normalising: a save always writes the
+	// normalised origin, so anything else — a full page address someone
+	// noted in a secret of their own — was not written by one.
+	if marked, _ := e.Data[FieldURL].(string); marked != site {
 		return false, nil
 	}
 	if err := s.b.WriteCAS(ctx, name, loginData(e.Data, site, username, password), e.Version); err != nil {

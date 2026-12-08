@@ -156,8 +156,8 @@ func TestVaultBackendEndToEnd(t *testing.T) {
 	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw2"}); err != nil {
 		t.Fatal(err)
 	}
-	if f.data["users/me/logins/example.com"]["password"] != "pw2" || f.version["users/me/logins/example.com"] != 2 {
-		t.Errorf("update did not land as version 2: %v", f.data["users/me/logins/example.com"])
+	if f.data["users/me/logins/example.com"]["password"] != "pw2" || f.version["users/me/logins/example.com"] != 3 {
+		t.Errorf("update did not land as version 3 (created, marker removed, updated): %v", f.data["users/me/logins/example.com"])
 	}
 
 	for _, p := range f.paths {

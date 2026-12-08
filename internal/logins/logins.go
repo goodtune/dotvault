@@ -24,12 +24,20 @@ const (
 	FieldUsername = "username"
 	FieldPassword = "password"
 
-	// FieldURL is a third data field a save writes: the site the login was
-	// saved for. It is not what matching or filling go by — that is MetaURL,
-	// which can be read without the secret's data. It is there for a person
-	// reading the secret, and as the durable record that lets a save whose
-	// metadata write failed be recognised and finished later (adoptOrphan).
+	// FieldURL is a third data field a save writes when the secret has none:
+	// the site the login was saved for, for a person reading the secret. It
+	// decides nothing — matching and filling go by MetaURL, and an ordinary
+	// secret may well have a url of its own.
 	FieldURL = "url"
+
+	// FieldPending marks a save that is not finished. A new login is written
+	// with it set to the site, and it is taken out again once the site has
+	// been recorded in the metadata. A secret found holding it, with no site
+	// in its metadata, is therefore one a save of ours created and could not
+	// complete — which is the only thing adoptOrphan will finish. The name
+	// is dotvault's own so that nothing an ordinary secret plausibly
+	// contains (a username, a url) can be mistaken for it.
+	FieldPending = "dotvault_pending_site"
 
 	// indexTTL bounds how stale the name → site index may be. It is also how
 	// long a login saved on another machine takes to be offered here.
@@ -410,7 +418,7 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (string, error) {
 		if s.isReserved(req.Name) {
 			return "", ErrNotFound
 		}
-		return req.Name, s.update(ctx, req.Name, site, req.Username, req.Password)
+		return req.Name, s.update(ctx, req.Name, site, nil, req.Username, req.Password)
 	}
 
 	// No name: the same username on the same site is the same login. The
@@ -426,30 +434,40 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (string, error) {
 		if l.Username != req.Username {
 			continue
 		}
-		err := s.update(ctx, l.Name, site, req.Username, req.Password)
-		if errors.Is(err, ErrOriginMismatch) || errors.Is(err, ErrNotFound) {
-			continue // re-pointed or removed since the listing
+		// The listing chose this login for its username. The update checks
+		// that again, on the read whose version guards the write.
+		err := s.update(ctx, l.Name, site, &l.Username, req.Username, req.Password)
+		if errors.Is(err, ErrOriginMismatch) || errors.Is(err, ErrNotFound) || errors.Is(err, errOtherAccount) {
+			continue // re-pointed, removed or given to another account since the listing
 		}
 		return l.Name, err
 	}
 	return s.create(ctx, site, req.Username, req.Password)
 }
 
+// errOtherAccount reports that a login chosen for its username no longer has
+// it. Internal: an unnamed save reacts by looking further, never by writing.
+var errOtherAccount = errors.New("login now belongs to a different account")
+
 // update changes the login fields of an existing secret that is recorded for
-// site, keeping every other field.
+// site, keeping every other field. With wantUsername set, the secret must
+// also still hold that username.
 //
-// One read supplies the site check, the data to merge into and the version
-// the write is conditional on, so if the secret's data is replaced in between
-// the check-and-set refuses.
+// One read supplies those checks, the data to merge into and the version the
+// write is conditional on, so if the secret's data is replaced in between the
+// check-and-set refuses. That is why the username is checked here and not
+// only in the listing that chose the login: a login changed to another
+// account after the listing would otherwise pass the site check, hand over
+// its new version, and have that other account's password replaced.
 //
-// What that does not cover is the site itself. KVv2 keeps custom metadata
-// outside a secret's versions, so re-pointing a login at another site does
-// not change its version, and one re-pointed between this read and this
-// write still receives the write. Vault offers no write conditional on
+// What the check-and-set does not cover is the site itself. KVv2 keeps custom
+// metadata outside a secret's versions, so re-pointing a login at another
+// site does not change its version, and one re-pointed between this read and
+// this write still receives the write. Vault offers no write conditional on
 // metadata, so the gap cannot be closed from here; it needs a second writer
 // editing the same login's site at that moment, and what it gets is a
 // password the first site's user chose to save.
-func (s *Service) update(ctx context.Context, name, site, username, password string) error {
+func (s *Service) update(ctx context.Context, name, site string, wantUsername *string, username, password string) error {
 	e, err := s.b.Read(ctx, name)
 	if err != nil {
 		return err
@@ -460,24 +478,33 @@ func (s *Service) update(ctx context.Context, name, site, username, password str
 	if stored, ok := e.site(); !ok || stored != site {
 		return ErrOriginMismatch
 	}
-	return s.b.WriteCAS(ctx, name, loginData(e.Data, site, username, password), e.Version)
+	if wantUsername != nil {
+		if have, _ := e.Data[FieldUsername].(string); have != *wantUsername {
+			return errOtherAccount
+		}
+	}
+	return s.b.WriteCAS(ctx, name, loginData(e.Data, site, username, password, false), e.Version)
 }
 
-// loginData returns base with the username and password set, and the site
-// recorded if base records none, leaving base itself and every other field
-// alone.
-func loginData(base map[string]any, site, username, password string) map[string]any {
-	next := make(map[string]any, len(base)+3)
+// loginData returns base with the username and password set, leaving base
+// itself and every field a save does not own alone. The site is recorded in
+// FieldURL only when base has no such field at all — whatever is already
+// there, of whatever type, is its owner's. FieldPending is set or removed
+// according to pending.
+func loginData(base map[string]any, site, username, password string, pending bool) map[string]any {
+	next := make(map[string]any, len(base)+4)
 	for k, v := range base {
 		next[k] = v
 	}
 	next[FieldUsername] = username
 	next[FieldPassword] = password
-	// The site is written when the secret has no url of its own. A login
-	// somebody made by hand may keep a fuller address there, and an update
-	// that only changes the password has no business replacing it.
-	if existing, _ := next[FieldURL].(string); existing == "" {
+	if _, has := next[FieldURL]; !has {
 		next[FieldURL] = site
+	}
+	if pending {
+		next[FieldPending] = site
+	} else {
+		delete(next, FieldPending)
 	}
 	return next
 }
@@ -490,12 +517,12 @@ func loginData(base map[string]any, site, username, password string) map[string]
 // this, each retry would step past that orphan and write the password again
 // under the next suffix, until the site had nine inert copies of it.
 //
-// What marks a secret as such an orphan is what the interrupted save itself
-// wrote into it: FieldURL naming this very site, beside this username, with
-// no site in the metadata. A matching username alone is not enough. An
-// ordinary secret someone keeps in the folder can have one, and taking it
-// over would replace its password and turn it into a browser login; it is
-// stepped over instead, like any other occupied name.
+// The only thing that identifies such an orphan is FieldPending, which a
+// create sets and removes again on success, naming this very site. Nothing
+// else is evidence. A username, a password and even a url equal to the site
+// are all things an ordinary secret someone keeps in the folder can have,
+// and taking that secret over would replace its password and turn it into a
+// browser login; it is stepped over instead, like any other occupied name.
 func (s *Service) adoptOrphan(ctx context.Context, name, site, username, password string) (bool, error) {
 	e, err := s.b.Read(ctx, name)
 	if err != nil || e == nil {
@@ -504,22 +531,40 @@ func (s *Service) adoptOrphan(ctx context.Context, name, site, username, passwor
 	if _, ok := e.site(); ok {
 		return false, nil // a login for some site already
 	}
+	if marked, _ := e.Data[FieldPending].(string); marked == "" || marked != site {
+		return false, nil
+	}
 	if u, _ := e.Data[FieldUsername].(string); u != username {
-		return false, nil
+		return false, nil // someone else's unfinished save; theirs to finish
 	}
-	// Compared exactly, not after normalising: a save always writes the
-	// normalised origin, so anything else — a full page address someone
-	// noted in a secret of their own — was not written by one.
-	if marked, _ := e.Data[FieldURL].(string); marked != site {
-		return false, nil
-	}
-	if err := s.b.WriteCAS(ctx, name, loginData(e.Data, site, username, password), e.Version); err != nil {
+	data := loginData(e.Data, site, username, password, true)
+	if err := s.b.WriteCAS(ctx, name, data, e.Version); err != nil {
 		return false, err
 	}
-	if err := s.b.SetMeta(ctx, name, map[string]string{MetaURL: site}); err != nil {
-		return false, fmt.Errorf("saved %q but could not record its site, so it will not be offered: %w", name, err)
+	if err := s.finish(ctx, name, site, data, e.Version+1); err != nil {
+		return false, err
 	}
 	return true, nil
+}
+
+// finish completes a save whose data, still marked pending, is at version:
+// it records the site in the metadata and then takes the marker out.
+//
+// Recording the site is the step that makes the secret a login, and its
+// failure is the save's failure. Removing the marker afterwards is tidying:
+// the login is already whole, a marker left behind is ignored once the
+// metadata has a site, and the next update removes it anyway. So that write
+// is conditional on nothing having changed and its outcome is not the
+// save's.
+func (s *Service) finish(ctx context.Context, name, site string, data map[string]any, version int) error {
+	if err := s.b.SetMeta(ctx, name, map[string]string{MetaURL: site}); err != nil {
+		return fmt.Errorf("saved %q but could not record its site, so it will not be offered: %w", name, err)
+	}
+	done := loginData(data, site, data[FieldUsername].(string), data[FieldPassword].(string), false)
+	if err := s.b.WriteCAS(ctx, name, done, version); err != nil {
+		slog.Debug("login saved; its pending marker was left for the next update to remove", "login", name, "error", err)
+	}
+	return nil
 }
 
 // create writes a new login under the first free name for the site. The write
@@ -527,7 +572,7 @@ func (s *Service) adoptOrphan(ctx context.Context, name, site, username, passwor
 // a secret someone put there by hand — is stepped over rather than replaced.
 func (s *Service) create(ctx context.Context, site, username, password string) (string, error) {
 	base := SiteName(site)
-	data := loginData(nil, site, username, password)
+	data := loginData(nil, site, username, password, true)
 	for i := 1; i <= maxSiteLogins; i++ {
 		name := base
 		if i > 1 {
@@ -551,11 +596,12 @@ func (s *Service) create(ctx context.Context, site, username, password string) (
 			return "", err
 		}
 		// The site is recorded second because the secret has to exist
-		// first. If this fails the secret is left without a site, which
-		// means it is never offered and never filled — inert rather than
-		// misfiled — and the error says so.
-		if err := s.b.SetMeta(ctx, name, map[string]string{MetaURL: site}); err != nil {
-			return "", fmt.Errorf("saved %q but could not record its site, so it will not be offered: %w", name, err)
+		// first. If that fails the secret is left marked pending and without
+		// a site, which means it is never offered and never filled — inert
+		// rather than misfiled — until a retry finishes it. A secret just
+		// created with cas 0 is at version 1.
+		if err := s.finish(ctx, name, site, data, 1); err != nil {
+			return "", err
 		}
 		return name, nil
 	}

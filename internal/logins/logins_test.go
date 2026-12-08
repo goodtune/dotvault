@@ -277,7 +277,7 @@ func TestSaveCreatesThenUpdates(t *testing.T) {
 
 	// Same username again is the same login, changed.
 	name, err = s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw2"})
-	if err != nil || name != "example.com" || m.data[name][FieldPassword] != "pw2" || m.version[name] != 2 {
+	if err != nil || name != "example.com" || m.data[name][FieldPassword] != "pw2" || m.version[name] != 3 { // created, marker removed, updated
 		t.Errorf("update: %q, %v, %v, v%d", name, err, m.data[name], m.version[name])
 	}
 
@@ -568,6 +568,13 @@ func TestSaveDoesNotTakeOverAnOrdinarySecret(t *testing.T) {
 		{"same username, url for another site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "https://other.example"}},
 		{"same username, url that is not a site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "see the wiki"}},
 		{"same username, a page address on this site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "https://example.com/account/login"}},
+		// Everything an ordinary secret can legitimately hold, including a
+		// url that is exactly the site's origin. None of it says a save of
+		// ours created the secret.
+		{"same username, url exactly the origin", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldURL: "https://example.com"}},
+		{"pending marker for another site", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldPending: "https://other.example"}},
+		{"pending marker for this site, another username", map[string]any{FieldUsername: "bob", FieldPassword: "keep-me", FieldPending: "https://example.com"}},
+		{"pending marker that is not a string", map[string]any{FieldUsername: "alice", FieldPassword: "keep-me", FieldPending: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newMem()
@@ -590,8 +597,90 @@ func TestSaveRecordsTheSiteInTheSecretToo(t *testing.T) {
 	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com/login", Username: "alice", Password: "pw"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.data["example.com"][FieldURL]; got != "https://example.com" {
+	d := m.data["example.com"]
+	if got := d[FieldURL]; got != "https://example.com" {
 		t.Errorf("url field = %v", got)
+	}
+	// A finished save leaves no pending marker behind.
+	if _, pending := d[FieldPending]; pending {
+		t.Errorf("a completed login still carries the pending marker: %v", d)
+	}
+}
+
+// While the site cannot be recorded, the secret stays marked as an
+// unfinished save — that mark, and nothing else, is what a retry looks for.
+func TestUnfinishedSaveCarriesThePendingMarker(t *testing.T) {
+	m := newMem()
+	m.setErr = errors.New("permission denied")
+	s := New(m)
+	if _, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw"}); err == nil {
+		t.Fatal("want an error")
+	}
+	if got := m.data["example.com"][FieldPending]; got != "https://example.com" {
+		t.Fatalf("pending marker = %v", got)
+	}
+	// A different account retrying on the same site does not finish
+	// someone else's save; it gets its own name.
+	m.setErr = nil
+	name, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "bob", Password: "pw"})
+	if err != nil || name != "example.com-2" {
+		t.Errorf("Save for another account = %q, %v", name, err)
+	}
+	if m.data["example.com"][FieldUsername] != "alice" {
+		t.Errorf("alice's unfinished save was taken: %v", m.data["example.com"])
+	}
+}
+
+// The login an unnamed save picked from the listing may be another account's
+// by the time it is written. The username is checked on the read whose
+// version guards the write, so that account is left alone.
+func TestUnnamedSaveRechecksTheUsernameBeforeWriting(t *testing.T) {
+	m := newMem()
+	m.put("example.com", "https://example.com", "alice", "pw1")
+	s := New(m)
+	reads := 0
+	m.onRead = func(name string) {
+		if name != "example.com" {
+			return
+		}
+		reads++
+		if reads == 1 { // the listing's read; the update's read comes next
+			m.mu.Lock()
+			m.data[name] = map[string]any{FieldUsername: "carol", FieldPassword: "carols-pw"}
+			m.version[name]++
+			m.mu.Unlock()
+		}
+	}
+	name, err := s.Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw2"})
+	if err != nil || name != "example.com-2" {
+		t.Fatalf("Save = %q, %v; want a new login example.com-2", name, err)
+	}
+	if d := m.data["example.com"]; d[FieldUsername] != "carol" || d[FieldPassword] != "carols-pw" {
+		t.Errorf("another account's login was overwritten: %v", d)
+	}
+}
+
+// An update leaves an existing url alone whatever its type; only a secret
+// with no url field at all is given one.
+func TestUpdateKeepsAURLFieldOfAnyType(t *testing.T) {
+	for _, existing := range []any{
+		"https://example.com/account/login",
+		"",
+		nil,
+		[]any{"https://example.com", "https://example.org"},
+		map[string]any{"login": "https://example.com/login"},
+		float64(7),
+	} {
+		m := newMem()
+		m.put("example.com", "https://example.com", "alice", "pw1")
+		m.data["example.com"][FieldURL] = existing
+		if _, err := New(m).Save(ctx, SaveRequest{Origin: "https://example.com", Username: "alice", Password: "pw2", Name: "example.com"}); err != nil {
+			t.Fatal(err)
+		}
+		d := m.data["example.com"]
+		if d[FieldPassword] != "pw2" || fmt.Sprint(d[FieldURL]) != fmt.Sprint(existing) {
+			t.Errorf("url %#v became %#v", existing, d[FieldURL])
+		}
 	}
 }
 

@@ -46,7 +46,7 @@ Let a user fill and save website logins from their own dotvault key space, throu
 
 ### Storage
 
-Logins live in one folder of the user's key space, default `logins/`, one secret per login (`logins/<name>`), respecting the existing one-folder-deep layout. Data fields: `username`, `password`, and `url` — the site the login was saved for, kept for a person reading the secret and as the marker that lets a save whose metadata write failed be recognised and finished (other fields are preserved untouched). `custom_metadata`: `dotvault.url` — the site origin (`https://github.com`), the one value matching uses. The secret name defaults to the site host, with `-2`, `-3`… for further accounts on the same site.
+Logins live in one folder of the user's key space, default `logins/`, one secret per login (`logins/<name>`), respecting the existing one-folder-deep layout. Data fields: `username`, `password`, and `url` — the site the login was saved for, kept for a person reading the secret and written only when the secret has no `url` already. A new login also briefly carries `dotvault_pending_site`, removed once the site is in the metadata; it is what lets a save whose metadata write failed be recognised and finished. Other fields are preserved untouched. `custom_metadata`: `dotvault.url` — the site origin (`https://github.com`), the one value matching uses. The secret name defaults to the site host, with `-2`, `-3`… for further accounts on the same site.
 
 Matching is exact origin (scheme + host + port) by default. No public-suffix matching in this release: `accounts.example.com` and `example.com` are different sites unless the user saves a login for each.
 

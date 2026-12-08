@@ -6,7 +6,7 @@ The extension is available for Chrome and other Chromium browsers (Edge, Brave, 
 
 ## How it works
 
-A login is an ordinary secret in one folder of your key space, by default `logins/`. It has the fields `username` and `password`, and a `url` field that shows which site it was saved for. Saving a login changes the username and password and leaves every other field as it was, including a `url` that is already there. The website that dotvault matches on is stored on the secret itself as KVv2 custom metadata (`dotvault.url`), so a login saved on one machine is offered on every machine where you run dotvault.
+A login is an ordinary secret in one folder of your key space, by default `logins/`. It has the fields `username` and `password`, and a `url` field that shows which site it was saved for. Saving a login changes the username and password and leaves every other field as it was, including a `url` that is already there. If dotvault cannot finish saving a new login, the secret keeps a `dotvault_pending_site` field until a later save completes it. The website that dotvault matches on is stored on the secret itself as KVv2 custom metadata (`dotvault.url`), so a login saved on one machine is offered on every machine where you run dotvault.
 
 When you open the extension on a page, it asks the daemon which logins belong to that site and lists them by username. When you choose one, the daemon returns the credentials and the extension types them into the page. Nothing is filled until you choose a login.
 

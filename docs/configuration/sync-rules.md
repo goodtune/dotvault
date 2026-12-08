@@ -80,6 +80,12 @@ Each format has a merge strategy appropriate to its structure:
 
 The key insight is that for structured formats (YAML, JSON, INI, TOML, netrc, ssh_config), dotvault only touches the keys it manages. A user's other settings in the same file are preserved.
 
+### TOML files damaged by doubled backslashes
+
+Versions of dotvault up to 0.40.2 doubled every backslash in a double-quoted TOML key each time they rewrote the file. A key such as `[projects."d:\\repos\\foobar"]` became `[projects."d:\\\\repos\\\\foobar"]`, then doubled again on the next sync. Codex keeps its trusted folders as keys of this form, so on Windows a managed `~/.codex/config.toml` could grow until Codex no longer started.
+
+Later versions write a key back exactly as they read it. They do not repair a file that is already damaged: the doubled keys stop growing, but they stay in the file. To clean up, stop the application that owns the file, delete the tables whose keys have more backslashes than the real path (or delete the file, if dotvault and the application can recreate everything in it), and start the application again.
+
 ### ssh_config
 
 The `ssh_config` format manages an OpenSSH client configuration file (typically `~/.ssh/config`) as documented in `ssh_config(5)`. It is **template-only** — there is no natural mapping from raw Vault key/value pairs to ssh directives, so a rule using this format must supply a `target.template` (a rule without one fails at sync time with a clear error).

@@ -96,6 +96,13 @@ func TestSplitTOMLKey(t *testing.T) {
 		// Whitespace inside quotes is part of the key; around them it is not.
 		{` " padded " . x`, []string{" padded ", "x"}},
 		{`""`, []string{""}},
+		// Not valid TOML, but nothing is thrown away: two different malformed
+		// keys must not become the same key.
+		{`a"b"c`, []string{"abc"}},
+		{`"a""b"`, []string{"ab"}},
+		{`"a"x.c`, []string{"ax", "c"}},
+		{`"unterminated`, []string{"unterminated"}},
+		{`"trailing\`, []string{`trailing\`}},
 	} {
 		if got := splitTOMLKey(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("splitTOMLKey(%s) = %q, want %q", tc.in, got, tc.want)
@@ -133,5 +140,86 @@ paths = { "d:\\data" = 1 }
 	if !reflect.DeepEqual(again, data) {
 		out, _ := os.ReadFile(path)
 		t.Errorf("a write and a read changed the document:\n%s\ngot  %v\nwant %v", out, again, data)
+	}
+}
+
+// Reading and writing a basic string are inverses for every escape TOML
+// defines, in keys and in values alike. An escape the reader merely preserved
+// would keep its backslash, have that backslash escaped on the way out, and
+// come back as a different string.
+func TestTOMLBasicStringEscapesRoundTrip(t *testing.T) {
+	for _, tc := range []struct{ escaped, want string }{
+		{`caf\u00e9`, "café"},
+		{`\U0001F511`, "\U0001F511"},
+		{`bell\bform\f`, "bell\bform\f"},
+		{`tab\tnl\ncr\r`, "tab\tnl\ncr\r"},
+		{`q\"b\\`, `q"b\`},
+		{`esc\e hex\x41`, "esc\x1b hexA"},
+		// Not escapes TOML defines: left exactly as written.
+		{`\u12`, `\u12`},
+		{`\uD800`, `\uD800`},
+		{`\q`, `\q`},
+	} {
+		if got := unescapeTOMLString(tc.escaped); got != tc.want {
+			t.Errorf("unescapeTOMLString(%s) = %q, want %q", tc.escaped, got, tc.want)
+		}
+	}
+	for _, s := range []string{"bad\xffutf8", "café", "a\x00b", "a\x1bb\x7f", "line\nbreak", `back\slash "quoted"`, "\b\f\t\r", "🔑"} {
+		esc := escapeTOMLBasicString(s)
+		if strings.ContainsAny(esc, "\n\r\x00\x1b\x7f") {
+			t.Errorf("escapeTOMLBasicString(%q) = %q still holds a raw control character", s, esc)
+		}
+		if got := unescapeTOMLString(esc); got != s {
+			t.Errorf("%q did not survive escape then unescape: %q via %s", s, got, esc)
+		}
+	}
+}
+
+// Array-of-tables headers go through the same key reader.
+func TestTOMLQuotedKeyInArrayOfTablesHeader(t *testing.T) {
+	const doc = "[[mounts.\"d:\\\\data\"]]\nname = \"a\"\n\n[[mounts.\"d:\\\\data\"]]\nname = \"b\"\n"
+	h := &TOMLHandler{}
+	data, err := h.Parse(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arr, _ := data.(map[string]any)["mounts"].(map[string]any)[`d:\data`].([]any)
+	if len(arr) != 2 {
+		t.Fatalf("want two tables under mounts.%q, got %v", `d:\data`, data)
+	}
+	path := filepath.Join(t.TempDir(), "c.toml")
+	if err := h.Write(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := h.Read(path)
+	if err != nil || !reflect.DeepEqual(again, data) {
+		out, _ := os.ReadFile(path)
+		t.Errorf("round trip changed the document (%v):\n%s", err, out)
+	}
+}
+
+// A literal (single-quoted) string has no escapes, so a Windows path ending
+// in a backslash closes at its quote. The comment stripper and the
+// inline-table splitter used to read that backslash as escaping the quote and
+// reject the line.
+func TestTOMLLiteralStringEndingInBackslash(t *testing.T) {
+	const doc = `['d:\'] # a trusted folder
+x = 1
+
+[t]
+paths = { 'a\' = 1, b = 2 }
+`
+	h := &TOMLHandler{}
+	data, err := h.Parse(doc)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	m := data.(map[string]any)
+	if _, ok := m[`d:\`].(map[string]any); !ok {
+		t.Errorf("no table keyed %q: %v", `d:\`, m)
+	}
+	paths, _ := m["t"].(map[string]any)["paths"].(map[string]any)
+	if len(paths) != 2 {
+		t.Errorf("inline table = %v, want two keys", paths)
 	}
 }

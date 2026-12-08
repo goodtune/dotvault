@@ -84,7 +84,18 @@ The key insight is that for structured formats (YAML, JSON, INI, TOML, netrc, ss
 
 Versions of dotvault up to 0.40.2 doubled every backslash in a double-quoted TOML key each time they rewrote the file. A key such as `[projects."d:\\repos\\foobar"]` became `[projects."d:\\\\repos\\\\foobar"]`, then doubled again on the next sync. Codex keeps its trusted folders as keys of this form, so on Windows a managed `~/.codex/config.toml` could grow until Codex no longer started.
 
-Later versions write a key back exactly as they read it. They do not repair a file that is already damaged: the doubled keys stop growing, but they stay in the file. To clean up, stop the application that owns the file, delete the tables whose keys have more backslashes than the real path (or delete the file, if dotvault and the application can recreate everything in it), and start the application again.
+Later versions keep a key's meaning across a rewrite: the key they write names the same thing as the key they read. The spelling can still change, because dotvault writes every quoted key in one form. A single-quoted key such as `'d:\repos'` is written as `"d:\\repos"`, and an escape such as `\u00e9` is written as the character it stands for.
+
+These versions do not repair a file that is already damaged. The doubled keys stop growing, but they stay in the file, and a doubled table can be the only copy of a project's settings. This is likely if the application stopped starting before it could create the correct table again. To clean up:
+
+1. Stop the application that owns the file.
+2. Make a backup copy of the file.
+3. For each damaged table, look for a table with the correct key.
+    - If there is none, rename the damaged table: change its key to the correct path. Its settings are kept.
+    - If there is one, compare the two. Copy any setting that only the damaged table has into the correct table, then delete the damaged table.
+4. Start the application again.
+
+In a table header a correct Windows path has two backslashes for each separator, for example `[projects."d:\\repos\\foobar"]`. A damaged key has four or more.
 
 ### ssh_config
 

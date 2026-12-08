@@ -267,34 +267,26 @@ func splitTOMLKey(key string) []string {
 	// "d:\\\\repos", and doubled again on every rewrite — which is how a
 	// Codex config full of Windows paths grew until Codex could not start.
 	//
-	// Whitespace is trimmed around a bare segment only: inside quotes it is
-	// part of the key.
+	// Whitespace inside quotes is part of the key. Outside them it is dropped
+	// at the edges of a segment only.
 	var parts []string
 	var current strings.Builder
-	quoted := false // the segment being built came from quotes
+	var pending strings.Builder // bare whitespace not yet known to be interior
+	started := false            // the segment has content, possibly an empty quoted part
 
-	flush := func() {
-		seg := current.String()
-		if !quoted {
-			seg = strings.TrimSpace(seg)
-		}
-		parts = append(parts, seg)
-		current.Reset()
-		quoted = false
+	// Bare whitespace is dropped at the edges of a segment and kept inside
+	// it, so it is held back until the next character says which it was.
+	// Keeping the interior matters for input that is not valid TOML: "a" b
+	// must stay the key `a b`, not become `ab` and overwrite a real ab.
+	keepPending := func() {
+		current.WriteString(pending.String())
+		pending.Reset()
 	}
-
-	// enterQuotes drops the whitespace collected before an opening quote.
-	// Anything else collected there is kept: bare text run up against a
-	// quoted part (a"b"c) is not valid TOML, but two such keys in a user's
-	// file must stay two keys rather than collapse into one and overwrite
-	// each other.
-	enterQuotes := func() {
-		if !quoted {
-			bare := strings.TrimSpace(current.String())
-			current.Reset()
-			current.WriteString(bare)
-		}
-		quoted = true
+	flush := func() {
+		parts = append(parts, current.String())
+		current.Reset()
+		pending.Reset()
+		started = false
 	}
 
 	for i := 0; i < len(key); i++ {
@@ -310,23 +302,29 @@ func splitTOMLKey(key string) []string {
 				}
 				j++
 			}
-			enterQuotes()
+			keepPending()
 			current.WriteString(unescapeTOMLString(key[i+1 : j]))
+			started = true
 			i = j
 		case ch == '\'':
 			j := i + 1
 			for j < len(key) && key[j] != '\'' {
 				j++
 			}
-			enterQuotes()
+			keepPending()
 			current.WriteString(key[i+1 : j])
+			started = true
 			i = j
 		case ch == '.':
 			flush()
-		case quoted && (ch == ' ' || ch == '\t'):
-			// Whitespace between a closing quote and the next dot.
+		case ch == ' ' || ch == '\t':
+			if started {
+				pending.WriteByte(ch)
+			}
 		default:
+			keepPending()
 			current.WriteByte(ch)
+			started = true
 		}
 	}
 	flush()

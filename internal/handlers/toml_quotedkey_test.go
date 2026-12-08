@@ -101,6 +101,13 @@ func TestSplitTOMLKey(t *testing.T) {
 		{`a"b"c`, []string{"abc"}},
 		{`"a""b"`, []string{"ab"}},
 		{`"a"x.c`, []string{"ax", "c"}},
+		// Whitespace between a quoted part and bare text is interior, and
+		// stays: these are not the key `ab`.
+		{`"a" b`, []string{"a b"}},
+		{`a "b"`, []string{"a b"}},
+		{`a b`, []string{"a b"}},
+		{`"a" . "b" `, []string{"a", "b"}},
+		{"\t x \t", []string{"x"}},
 		{`"unterminated`, []string{"unterminated"}},
 		{`"trailing\`, []string{`trailing\`}},
 	} {
@@ -221,5 +228,20 @@ paths = { 'a\' = 1, b = 2 }
 	paths, _ := m["t"].(map[string]any)["paths"].(map[string]any)
 	if len(paths) != 2 {
 		t.Errorf("inline table = %v, want two keys", paths)
+	}
+}
+
+// A malformed key must not be folded into a well-formed one. If `"a" b` were
+// read as ab, the line after it would overwrite its value and the next
+// rewrite would drop a setting the user wrote.
+func TestTOMLMalformedKeyDoesNotCollideWithARealOne(t *testing.T) {
+	h := &TOMLHandler{}
+	data, err := h.Parse("\"a\" b = 1\nab = 2\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := data.(map[string]any)
+	if len(m) != 2 {
+		t.Errorf("two different keys became %v", m)
 	}
 }

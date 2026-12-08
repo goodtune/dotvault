@@ -257,31 +257,68 @@ func findUnescapedDelim(s, delim string, isBasic bool) int {
 }
 
 func splitTOMLKey(key string) []string {
-	// Handle quoted keys and dotted keys
+	// A key is dot-separated segments, each bare (a.b), basic ("a b", with
+	// backslash escapes) or literal ('a b', every byte itself).
+	//
+	// A basic segment is unescaped here, because encodeTOMLKey escapes on the
+	// way out and the two have to be inverses. When this kept the escapes, a
+	// key such as "d:\\repos" was read as d:\\repos, written as
+	// "d:\\\\repos", and doubled again on every rewrite — which is how a
+	// Codex config full of Windows paths grew until Codex could not start.
+	//
+	// Whitespace is trimmed around a bare segment only: inside quotes it is
+	// part of the key.
 	var parts []string
 	var current strings.Builder
-	inQuote := false
-	quoteChar := byte(0)
+	quoted := false // the segment being built came from quotes
+
+	flush := func() {
+		seg := current.String()
+		if !quoted {
+			seg = strings.TrimSpace(seg)
+		}
+		parts = append(parts, seg)
+		current.Reset()
+		quoted = false
+	}
 
 	for i := 0; i < len(key); i++ {
 		ch := key[i]
-		if inQuote {
-			if ch == quoteChar {
-				inQuote = false
-			} else {
-				current.WriteByte(ch)
+		switch {
+		case ch == '"':
+			// Find the closing quote, stepping over escaped characters so
+			// that \" does not end the key.
+			j := i + 1
+			for j < len(key) && key[j] != '"' {
+				if key[j] == '\\' && j+1 < len(key) {
+					j++
+				}
+				j++
 			}
-		} else if ch == '"' || ch == '\'' {
-			inQuote = true
-			quoteChar = ch
-		} else if ch == '.' {
-			parts = append(parts, strings.TrimSpace(current.String()))
+			// What was collected so far outside the quotes is only the
+			// whitespace before them.
 			current.Reset()
-		} else {
+			current.WriteString(unescapeTOMLString(key[i+1 : j]))
+			quoted = true
+			i = j
+		case ch == '\'':
+			j := i + 1
+			for j < len(key) && key[j] != '\'' {
+				j++
+			}
+			current.Reset()
+			current.WriteString(key[i+1 : j])
+			quoted = true
+			i = j
+		case ch == '.':
+			flush()
+		case quoted:
+			// Whitespace between a closing quote and the next dot.
+		default:
 			current.WriteByte(ch)
 		}
 	}
-	parts = append(parts, strings.TrimSpace(current.String()))
+	flush()
 	return parts
 }
 
@@ -744,11 +781,21 @@ func encodeTOMLKey(buf *bytes.Buffer, key string) {
 		buf.WriteString(key)
 	} else {
 		buf.WriteByte('"')
-		escaped := strings.ReplaceAll(key, `\`, `\\`)
-		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-		buf.WriteString(escaped)
+		buf.WriteString(escapeTOMLBasicString(key))
 		buf.WriteByte('"')
 	}
+}
+
+// escapeTOMLBasicString escapes s for the inside of a double-quoted TOML
+// string. It is the inverse of unescapeTOMLString, and keys and values both
+// go through this one definition so neither can drift from the reader.
+func escapeTOMLBasicString(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	s = strings.ReplaceAll(s, "\n", `\n`)
+	s = strings.ReplaceAll(s, "\t", `\t`)
+	s = strings.ReplaceAll(s, "\r", `\r`)
+	return s
 }
 
 // encodeTOMLHeaderKey builds a dotted key path for table/array-of-tables headers,
@@ -767,13 +814,7 @@ func encodeTOMLScalar(buf *bytes.Buffer, v any) {
 	switch val := v.(type) {
 	case string:
 		buf.WriteByte('"')
-		s := val
-		s = strings.ReplaceAll(s, `\`, `\\`)
-		s = strings.ReplaceAll(s, `"`, `\"`)
-		s = strings.ReplaceAll(s, "\n", `\n`)
-		s = strings.ReplaceAll(s, "\t", `\t`)
-		s = strings.ReplaceAll(s, "\r", `\r`)
-		buf.WriteString(s)
+		buf.WriteString(escapeTOMLBasicString(val))
 		buf.WriteByte('"')
 	case bool:
 		if val {

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // TOMLHandler handles TOML files with deep merge.
@@ -257,31 +258,76 @@ func findUnescapedDelim(s, delim string, isBasic bool) int {
 }
 
 func splitTOMLKey(key string) []string {
-	// Handle quoted keys and dotted keys
+	// A key is dot-separated segments, each bare (a.b), basic ("a b", with
+	// backslash escapes) or literal ('a b', every byte itself).
+	//
+	// A basic segment is unescaped here, because encodeTOMLKey escapes on the
+	// way out and the two have to be inverses. When this kept the escapes, a
+	// key such as "d:\\repos" was read as d:\\repos, written as
+	// "d:\\\\repos", and doubled again on every rewrite — which is how a
+	// Codex config full of Windows paths grew until Codex could not start.
+	//
+	// Whitespace inside quotes is part of the key. Outside them it is dropped
+	// at the edges of a segment only.
 	var parts []string
 	var current strings.Builder
-	inQuote := false
-	quoteChar := byte(0)
+	var pending strings.Builder // bare whitespace not yet known to be interior
+	started := false            // the segment has content, possibly an empty quoted part
+
+	// Bare whitespace is dropped at the edges of a segment and kept inside
+	// it, so it is held back until the next character says which it was.
+	// Keeping the interior matters for input that is not valid TOML: "a" b
+	// must stay the key `a b`, not become `ab` and overwrite a real ab.
+	keepPending := func() {
+		current.WriteString(pending.String())
+		pending.Reset()
+	}
+	flush := func() {
+		parts = append(parts, current.String())
+		current.Reset()
+		pending.Reset()
+		started = false
+	}
 
 	for i := 0; i < len(key); i++ {
 		ch := key[i]
-		if inQuote {
-			if ch == quoteChar {
-				inQuote = false
-			} else {
-				current.WriteByte(ch)
+		switch {
+		case ch == '"':
+			// Find the closing quote, stepping over escaped characters so
+			// that \" does not end the key.
+			j := i + 1
+			for j < len(key) && key[j] != '"' {
+				if key[j] == '\\' && j+1 < len(key) {
+					j++
+				}
+				j++
 			}
-		} else if ch == '"' || ch == '\'' {
-			inQuote = true
-			quoteChar = ch
-		} else if ch == '.' {
-			parts = append(parts, strings.TrimSpace(current.String()))
-			current.Reset()
-		} else {
+			keepPending()
+			current.WriteString(unescapeTOMLString(key[i+1 : j]))
+			started = true
+			i = j
+		case ch == '\'':
+			j := i + 1
+			for j < len(key) && key[j] != '\'' {
+				j++
+			}
+			keepPending()
+			current.WriteString(key[i+1 : j])
+			started = true
+			i = j
+		case ch == '.':
+			flush()
+		case ch == ' ' || ch == '\t':
+			if started {
+				pending.WriteByte(ch)
+			}
+		default:
+			keepPending()
 			current.WriteByte(ch)
+			started = true
 		}
 	}
-	parts = append(parts, strings.TrimSpace(current.String()))
+	flush()
 	return parts
 }
 
@@ -435,7 +481,9 @@ func stripInlineComment(s string) string {
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if inStr {
-			if ch == '\\' {
+			// Only a basic string has escapes. In a literal one a backslash
+			// is just a backslash, so 'd:\' ends at its closing quote.
+			if ch == '\\' && strChar == '"' {
 				i++ // skip escaped char
 				continue
 			}
@@ -452,6 +500,20 @@ func stripInlineComment(s string) string {
 		}
 	}
 	return s
+}
+
+// decodeTOMLUnicodeEscape reads the n hex digits of a \u or \U escape from
+// the start of s. It reports false for anything that is not exactly n hex
+// digits naming a Unicode scalar value, which TOML does not allow either.
+func decodeTOMLUnicodeEscape(s string, n int) (rune, bool) {
+	if len(s) < n {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s[:n], 16, 32)
+	if err != nil || v > unicode.MaxRune || (v >= 0xD800 && v <= 0xDFFF) {
+		return 0, false
+	}
+	return rune(v), true
 }
 
 func unescapeTOMLString(s string) string {
@@ -488,6 +550,35 @@ func unescapeTOMLString(s string) string {
 			b.WriteByte('\t')
 		case 'r':
 			b.WriteByte('\r')
+		case 'b':
+			b.WriteByte('\b')
+		case 'f':
+			b.WriteByte('\f')
+		case 'e':
+			b.WriteByte(0x1b)
+		case 'x':
+			if r, ok := decodeTOMLUnicodeEscape(s[i+2:], 2); ok {
+				b.WriteRune(r)
+				i += 4
+				continue
+			}
+			b.WriteByte('\\')
+			b.WriteByte(next)
+		case 'u', 'U':
+			// \uXXXX and \UXXXXXXXX. Decoded rather than preserved: a
+			// preserved escape keeps its backslash, the writer escapes that
+			// backslash, and the string comes back meaning something else.
+			n := 4
+			if next == 'U' {
+				n = 8
+			}
+			if r, ok := decodeTOMLUnicodeEscape(s[i+2:], n); ok {
+				b.WriteRune(r)
+				i += 2 + n
+				continue
+			}
+			b.WriteByte('\\')
+			b.WriteByte(next)
 		default:
 			// Unknown escape: preserve the backslash and following character.
 			b.WriteByte('\\')
@@ -620,7 +711,8 @@ func splitTOMLElements(s string) []string {
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if inStr {
-			if ch == '\\' {
+			// As in stripInlineComment: only a basic string has escapes.
+			if ch == '\\' && strChar == '"' {
 				i++
 				continue
 			}
@@ -744,11 +836,48 @@ func encodeTOMLKey(buf *bytes.Buffer, key string) {
 		buf.WriteString(key)
 	} else {
 		buf.WriteByte('"')
-		escaped := strings.ReplaceAll(key, `\`, `\\`)
-		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-		buf.WriteString(escaped)
+		buf.WriteString(escapeTOMLBasicString(key))
 		buf.WriteByte('"')
 	}
+}
+
+// escapeTOMLBasicString escapes s for the inside of a double-quoted TOML
+// string. It is the inverse of unescapeTOMLString, and keys and values both
+// go through this one definition so neither can drift from the reader.
+func escapeTOMLBasicString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	// Byte by byte, not rune by rune: everything that needs escaping is
+	// ASCII, and bytes that are not valid UTF-8 pass through as they are
+	// instead of being replaced.
+	for i := 0; i < len(s); i++ {
+		switch ch := s[i]; ch {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		default:
+			// TOML forbids every other control character raw in a basic
+			// string. Written raw, a stray one in a key could also end the
+			// line the key is on.
+			if ch < 0x20 || ch == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, ch)
+			} else {
+				b.WriteByte(ch)
+			}
+		}
+	}
+	return b.String()
 }
 
 // encodeTOMLHeaderKey builds a dotted key path for table/array-of-tables headers,
@@ -767,13 +896,7 @@ func encodeTOMLScalar(buf *bytes.Buffer, v any) {
 	switch val := v.(type) {
 	case string:
 		buf.WriteByte('"')
-		s := val
-		s = strings.ReplaceAll(s, `\`, `\\`)
-		s = strings.ReplaceAll(s, `"`, `\"`)
-		s = strings.ReplaceAll(s, "\n", `\n`)
-		s = strings.ReplaceAll(s, "\t", `\t`)
-		s = strings.ReplaceAll(s, "\r", `\r`)
-		buf.WriteString(s)
+		buf.WriteString(escapeTOMLBasicString(val))
 		buf.WriteByte('"')
 	case bool:
 		if val {

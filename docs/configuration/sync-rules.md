@@ -80,6 +80,23 @@ Each format has a merge strategy appropriate to its structure:
 
 The key insight is that for structured formats (YAML, JSON, INI, TOML, netrc, ssh_config), dotvault only touches the keys it manages. A user's other settings in the same file are preserved.
 
+### TOML files damaged by doubled backslashes
+
+Versions of dotvault up to 0.40.2 doubled every backslash in a double-quoted TOML key each time they rewrote the file. A key such as `[projects."d:\\repos\\foobar"]` became `[projects."d:\\\\repos\\\\foobar"]`, then doubled again on the next sync. Codex keeps its trusted folders as keys of this form, so on Windows a managed `~/.codex/config.toml` (`%USERPROFILE%\.codex\config.toml`) could grow until Codex no longer started.
+
+Later versions keep a key's meaning across a rewrite: the key they write names the same thing as the key they read. The spelling can still change, because dotvault writes every quoted key in one form. A single-quoted key such as `'d:\repos'` is written as `"d:\\repos"`, and an escape such as `\u00e9` is written as the character it stands for.
+
+These versions do not repair a file that is already damaged. The doubled keys stop growing, but they stay in the file, and a doubled table can be the only copy of a project's settings. This is likely if the application stopped starting before it could create the correct table again. To clean up:
+
+1. Stop the application that owns the file.
+2. Make a backup copy of the file.
+3. For each path that has damaged tables, look for a table with the correct key.
+    - If there is one, compare it with each damaged table. Copy any setting that only a damaged table has into the correct table, then delete the damaged tables.
+    - If there is none, keep one damaged table and change its key to the correct path. Its settings are kept. If the path has more than one damaged table, copy any setting that only the others have into that table first, then delete the others, so that the path ends with exactly one table.
+4. Start the application again.
+
+To tell a correct key from a damaged one, compare it with the real path. In a double-quoted key, each backslash of the path is written twice: `d:\repos\foobar` is `[projects."d:\\repos\\foobar"]`, and a network path `\\server\share` is `[projects."\\\\server\\share"]`. In a single-quoted key, each backslash is written once: `[projects.'d:\repos\foobar']`. A damaged key has more backslashes than that.
+
 ### ssh_config
 
 The `ssh_config` format manages an OpenSSH client configuration file (typically `~/.ssh/config`) as documented in `ssh_config(5)`. It is **template-only** — there is no natural mapping from raw Vault key/value pairs to ssh directives, so a rule using this format must supply a `target.template` (a rule without one fails at sync time with a clear error).

@@ -29,3 +29,12 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # After GoReleaser, not before: `release --clean` empties dist/.
+      - name: Attach the browser extension
+        run: |
+          make extension-zip
+          gh release upload "$TAG" dist/dotvault-chrome-*.zip --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>dotvault settings</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body class="options">
+  <main>
+    <form id="form">
+      <label>dotvault daemon address
+        <input id="address" placeholder="127.0.0.1:9000" autocomplete="off" spellcheck="false">
+      </label>
+      <p class="detail">Where the dotvault daemon’s web listener is (its web.listen setting). Leave empty for the default, 127.0.0.1:9000. It must be on this machine.</p>
+      <div class="row"><button type="submit">Save</button></div>
+      <p id="result" class="result" role="status" hidden></p>
+    </form>
+    <p class="detail">This extension’s origin, for the daemon’s browser.extension_origins setting:</p>
+    <p class="result"><code id="origin"></code></p>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

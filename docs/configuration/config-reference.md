@@ -549,6 +549,32 @@ Key material and PEM never appear in logs or errors. The log lines carry the ser
 
 The section is static (a change needs a restart), is refused in a remote-config document, and is **not** user-overridable through the [per-user config file](#per-user-preferences): a certificate is a credential a process can present to a service, a wider grant than the read-only view of your own secrets that `fuse` allows there. It is validated whether or not it is enabled. On Windows GPO the equivalents are `Enabled` (REG_DWORD), `PKIMount`, `PKIRole`, `CommonName`, `TTL`, `KeyType` (REG_SZ) and `KeyBits` (REG_DWORD) under `HKLM\SOFTWARE\Policies\goodtune\dotvault\ClientCert`, and it round-trips through `reg-import`/`reg-export` like every other section.
 
+## Browser section
+
+The `browser` section admits a browser extension to the daemon, so the [dotvault browser extension](../guide/browser-extension.md) can fill and save website logins kept in one folder of your key space. It is disabled by default.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `false` | Serve the login endpoints under `/api/v1/browser/`. Requires `web.enabled` |
+| `path` | string | `logins` | Folder of your key space that holds the logins. A single folder name |
+| `extension_origins` | list | none | The extension origins to admit, such as `chrome-extension://<id>`. At least one is required when `enabled` |
+
+```yaml
+browser:
+  enabled: true
+  path: "logins"
+  extension_origins:
+    - "chrome-extension://hlcggogfpdopnijnihhicenkejbgingf"
+```
+
+**`extension_origins` is the control.** The daemon answers the login endpoints only when the request's `Origin` header is exactly one of these values. A browser writes that header itself, and a web page cannot claim an extension scheme, so a website cannot reach the endpoints. An entry must be an extension origin (`chrome-extension://`, `moz-extension://` or `safari-web-extension://`) with nothing after the extension ID. A web origin such as `https://example.com` is a config-load error: the list hands out passwords, and a website is whatever its server and every script it loads say it is.
+
+**What an admitted extension can do** is limited to logins. It can list the logins for a site (names and usernames, never passwords), get the credentials of one login for the site that login is recorded for, and save a login. It cannot get the daemon's Vault token, and it cannot read or write a secret outside `path`. Other secrets, the rest of the API and the web UI are unaffected by this section. In particular it is independent of `web.editable_paths`: saving a login through the extension does not need the folder to be editable in the web UI, and listing the folder there does not admit an extension.
+
+**Where logins are stored.** Each login is one secret, `<path>/<name>`, with `username` and `password` fields. A save also writes a `url` field recording the site, unless the secret already has a `url`. A new login that could not be completed keeps a `dotvault_pending_site` field until a later save finishes it. The site that matching and filling go by is KVv2 custom metadata on the secret (`dotvault.url`, for example `https://github.com`), so it travels with the secret and can be read without the secret's data. The token dotvault uses therefore needs `read` and `list` on the KV *metadata* path of the folder to offer logins, and `patch` there to save them; see [KV Engine & Policies](../vault/policies.md). A name in the folder that an enrolment writes to (an enrolment keyed `logins/prod`, say) is never treated as a login: it is not offered, not filled and not saved over.
+
+The section is static (a change needs a restart), is refused in a remote-config document, and is not user-overridable through the [per-user config file](#per-user-preferences). The shape of `path` and `extension_origins` is validated whether or not the section is enabled. On Windows GPO the equivalents are `Enabled` (REG_DWORD), `Path` (REG_SZ) and `ExtensionOrigins` (REG_MULTI_SZ) under `HKLM\SOFTWARE\Policies\goodtune\dotvault\Browser`, and it round-trips through `reg-import`/`reg-export` like every other section.
+
 ## Docker volumes section
 
 The `docker` section serves your secrets to containers as a Docker volume plugin (rootless Docker and Podman both consume the same protocol). A volume is a directory of plain files — `gh.json` per secret, rendered exactly as the [filesystem](#filesystem-section) renders it — that the daemon materialises when a container first mounts it, keeps current from Vault events (Enterprise) or on a refresh window (Community), and deletes when the last container lets go. See the [Docker volumes guide](../guide/docker-volumes.md) for registration, the per-volume `secrets`/`layout`/`mode`/`ttl` options, and the refresh policy.

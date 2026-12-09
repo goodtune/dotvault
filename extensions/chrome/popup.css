@@ -1,0 +1,103 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg: #f5f5f5;
+  --card: #ffffff;
+  --text: #333333;
+  --muted: #6b6b76;
+  --border: #dcdce2;
+  --bar: #1a1a2e;
+  --bar-text: #eeeeee;
+  --accent: #3a86ff;
+  --accent-hover: #2667cc;
+  --bad: #a4262c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17171f;
+    --card: #22222e;
+    --text: #e6e6ea;
+    --muted: #a0a0ad;
+    --border: #363645;
+    --bad: #ff8a8a;
+  }
+}
+
+body {
+  width: 320px;
+  font: 13px/1.45 system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bar);
+  color: var(--bar-text);
+}
+.title { font-weight: 700; font-size: 14px; }
+.site {
+  margin-left: auto;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+main { padding: 12px; display: grid; gap: 10px; }
+.message { font-weight: 600; }
+.detail { color: var(--muted); overflow-wrap: anywhere; }
+.result { padding: 8px 10px; border-radius: 6px; background: var(--card); border: 1px solid var(--border); }
+.result.bad { color: var(--bad); }
+
+ul { list-style: none; display: grid; gap: 6px; }
+
+button {
+  font: inherit;
+  padding: 7px 14px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+button:hover { background: var(--accent-hover); }
+button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+button.secondary:hover { background: var(--card); }
+
+button.login {
+  width: 100%;
+  display: grid;
+  gap: 1px;
+  text-align: left;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+button.login:hover { border-color: var(--accent); background: var(--card); }
+.user { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name { font-size: 11px; color: var(--muted); font-family: ui-monospace, 'SF Mono', Monaco, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+form { display: grid; gap: 8px; }
+label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+input {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+}
+.row { display: flex; gap: 8px; }
+
+footer { padding: 0 12px 10px; text-align: right; font-size: 12px; }
+footer a { color: var(--muted); }
+
+[hidden] { display: none !important; }

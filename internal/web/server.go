@@ -52,6 +52,14 @@ type Server struct {
 	// apiCfg is the local-only api section, retained so the config-download
 	// endpoint round-trips it (like agentCfg and remoteCfg).
 	apiCfg config.APIConfig
+	// browserCfg is the browser section, retained for the config-download
+	// round-trip. browserOrigins is its allowlist as a set, browserPath the
+	// logins folder in force, and logins the service the extension endpoints
+	// call — nil when the section is disabled. See browserext.go.
+	browserCfg     config.BrowserConfig
+	browserOrigins map[string]struct{}
+	browserPath    string
+	logins         loginService
 	// webEnabled records whether the loopback TCP listener (and with it the
 	// browser-facing surface: the login view, the server-rendered site, the
 	// OAuth callbacks) is in play. It is NOT the same question as "was this Server
@@ -312,6 +320,12 @@ type ServerConfig struct {
 	// endpoint writes to this host's clipboard (tests inject a fake). Nil
 	// selects the real clipboard.Set.
 	SetClipboard clipboard.Setter
+	// BrowserCfg is the browser section: whether the extension endpoints
+	// are served, to which origins, over which folder.
+	BrowserCfg config.BrowserConfig
+	// Logins, when non-nil, overrides the login service the extension
+	// endpoints call (tests inject a fake). Nil builds one over Vault.
+	Logins loginService
 	// SSHRegistry, when non-nil, backs the /api/v1/ssh/remotes CRUD
 	// endpoints. Nil (managed forwards not configured) makes those
 	// endpoints return 503.
@@ -355,6 +369,7 @@ func NewServer(sc ServerConfig) (*Server, error) {
 		agentStatus:        sc.Agent,
 		agentCfg:           sc.AgentCfg,
 		apiCfg:             sc.APICfg,
+		browserCfg:         sc.BrowserCfg,
 		webEnabled:         sc.WebCfg.Enabled,
 		socketPath:         sc.APISocketPath,
 		remoteCfg:          sc.RemoteCfg,
@@ -394,6 +409,9 @@ func NewServer(sc ServerConfig) (*Server, error) {
 	}
 	if s.setClipboard == nil {
 		s.setClipboard = clipboard.Set
+	}
+	if err := s.configureBrowser(sc); err != nil {
+		return nil, err
 	}
 	s.shutdownCtx, s.shutdownCancel = context.WithCancel(context.Background())
 
@@ -525,6 +543,12 @@ func (s *Server) registerAPIRoutes() {
 	s.mux.HandleFunc("POST /api/v1/remote/notify", s.handleRemoteNotify)
 	// Third peer action, same posture again (see handleRemoteClipboard).
 	s.mux.HandleFunc("POST /api/v1/remote/clipboard", s.handleRemoteClipboard)
+
+	// Browser extension endpoints: only for a daemon that opted in, and only
+	// where a browser could reach them. See browserext.go.
+	if s.logins != nil {
+		s.registerBrowserRoutes()
+	}
 
 	// Managed SSH forward CRUD — ordinary CSRF protection, not the
 	// peer-action Origin-check exemption above (see ssh.go's header
@@ -1175,7 +1199,11 @@ func routeLabel(p string) string {
 		p == "/api/v1/sync",
 		p == "/api/v1/remote/browse",
 		p == "/api/v1/remote/notify",
-		p == "/api/v1/remote/clipboard":
+		p == "/api/v1/remote/clipboard",
+		p == "/api/v1/browser/status",
+		p == "/api/v1/browser/logins/match",
+		p == "/api/v1/browser/logins/fill",
+		p == "/api/v1/browser/logins/save":
 		return p
 	case p == "/setup", strings.HasPrefix(p, "/setup/"):
 		return "/setup/*"

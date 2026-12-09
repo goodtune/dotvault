@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>dotvault</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="" width="20" height="20">
+    <span class="title">dotvault</span>
+    <span id="site" class="site"></span>
+  </header>
+
+  <main>
+    <p id="message" class="message" role="status" hidden></p>
+    <p id="detail" class="detail" hidden></p>
+    <button id="open-daemon" class="secondary" hidden>Open dotvault</button>
+
+    <ul id="logins" hidden></ul>
+
+    <button id="show-save" class="secondary" hidden>Save a login for this site…</button>
+
+    <form id="save-form" hidden>
+      <label>Username <input id="save-username" autocomplete="off" spellcheck="false" required></label>
+      <label>Password <input id="save-password" type="password" autocomplete="off" required></label>
+      <div class="row">
+        <button type="submit">Save</button>
+        <button type="button" id="cancel-save" class="secondary">Cancel</button>
+      </div>
+    </form>
+
+    <p id="result" class="result" role="status" hidden></p>
+  </main>
+
+  <footer><a href="#" id="options">Settings</a></footer>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

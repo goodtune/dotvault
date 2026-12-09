@@ -108,6 +108,18 @@ docker:
   # refresh on events instead and this only governs the disconnected case.
   cache_ttl: "10s"
 
+# Browser extension. Admits the unpacked extension in extensions/chrome/ (its
+# ID is pinned by the "key" in its manifest, so it is the same on every
+# machine) to the login endpoints under /api/v1/browser/, which keep website
+# logins in kv/users/<you>/logins/. Load the extension from chrome://extensions
+# (Developer mode, "Load unpacked"); the dev daemon's address, 127.0.0.1:9000,
+# is the extension's default, so there is nothing to set in it.
+browser:
+  enabled: true
+  path: logins
+  extension_origins:
+    - chrome-extension://hlcggogfpdopnijnihhicenkejbgingf
+
 # Client certificate for other tools. Serves a short-lived mutual-TLS client
 # certificate as client.crt / client.key / client.pem at the root of the FUSE
 # mount above and, per volume (`-o client_cert=true`), in Docker volumes. The

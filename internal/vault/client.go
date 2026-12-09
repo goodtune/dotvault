@@ -40,6 +40,13 @@ type Secret struct {
 	// staleness checks see something meaningful. Zero when the server
 	// returned no version metadata.
 	CreatedTime time.Time
+
+	// CustomMetadata is the secret's custom_metadata as the data read itself
+	// returned it. A caller that must decide something about the data on the
+	// strength of the metadata (is this login for that site?) reads both
+	// from one response this way, rather than from two requests another
+	// writer could land between. Nil when the secret has none.
+	CustomMetadata map[string]string
 }
 
 // Client wraps the Vault API client.
@@ -144,10 +151,21 @@ func (c *Client) ReadKVv2(ctx context.Context, mount, path string) (*Secret, err
 		created = secret.VersionMetadata.CreatedTime
 	}
 
+	var custom map[string]string
+	for k, v := range secret.CustomMetadata {
+		if str, ok := v.(string); ok {
+			if custom == nil {
+				custom = make(map[string]string, len(secret.CustomMetadata))
+			}
+			custom[k] = str
+		}
+	}
+
 	return &Secret{
-		Data:        secret.Data,
-		Version:     version,
-		CreatedTime: created,
+		Data:           secret.Data,
+		Version:        version,
+		CreatedTime:    created,
+		CustomMetadata: custom,
 	}, nil
 }
 
@@ -658,4 +676,54 @@ func ReadSecondsField(data map[string]any, key string) (int64, bool) {
 		return n, true
 	}
 	return 0, false
+}
+
+// ReadKVv2CustomMetadata returns the custom_metadata of the secret at path:
+// the string map KVv2 keeps beside a secret's versions rather than inside any
+// one of them. found is false when nothing exists at the path.
+//
+// It reads <mount>/metadata/<path>, a different policy path from the data
+// read ReadKVv2 makes, so a token may hold one capability and not the other.
+func (c *Client) ReadKVv2CustomMetadata(ctx context.Context, mount, path string) (meta map[string]string, found bool, err error) {
+	md, err := c.raw.KVv2(mount).GetMetadata(ctx, path)
+	if err != nil {
+		if isNotFound(err) || errors.Is(err, vaultapi.ErrSecretNotFound) {
+			observability.RecordVaultCall(ctx, "read_metadata", "not_found")
+			return nil, false, nil
+		}
+		observability.RecordVaultCall(ctx, "read_metadata", classifyVaultErr(err))
+		return nil, false, fmt.Errorf("read kv metadata %s/%s: %w", mount, path, err)
+	}
+	if md == nil {
+		observability.RecordVaultCall(ctx, "read_metadata", "not_found")
+		return nil, false, nil
+	}
+	observability.RecordVaultCall(ctx, "read_metadata", "ok")
+	meta = make(map[string]string, len(md.CustomMetadata))
+	for k, v := range md.CustomMetadata {
+		// Vault stores custom_metadata as string to string; anything else
+		// would be a response this client does not understand, and dropping
+		// it is safer than inventing a rendering for it.
+		if s, ok := v.(string); ok {
+			meta[k] = s
+		}
+	}
+	return meta, true, nil
+}
+
+// PatchKVv2CustomMetadata merges meta into the custom_metadata of the secret
+// at path, leaving the keys it does not name — and every other metadata
+// setting, such as max_versions — as they were.
+func (c *Client) PatchKVv2CustomMetadata(ctx context.Context, mount, path string, meta map[string]string) error {
+	custom := make(map[string]interface{}, len(meta))
+	for k, v := range meta {
+		custom[k] = v
+	}
+	err := c.raw.KVv2(mount).PatchMetadata(ctx, path, vaultapi.KVMetadataPatchInput{CustomMetadata: custom})
+	if err != nil {
+		observability.RecordVaultCall(ctx, "write_metadata", classifyVaultErr(err))
+		return fmt.Errorf("patch kv metadata %s/%s: %w", mount, path, err)
+	}
+	observability.RecordVaultCall(ctx, "write_metadata", "ok")
+	return nil
 }

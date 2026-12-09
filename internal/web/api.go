@@ -466,6 +466,7 @@ func (s *Server) buildEffectiveConfig() *config.Config {
 		Observability: obsCfg,
 		Agent:         s.agentCfg,
 		API:           s.apiCfg,
+		Browser:       s.browserCfg,
 		RemoteConfig:  s.remoteCfg,
 		Rules:         rules,
 		Enrolments:    enrolments,
